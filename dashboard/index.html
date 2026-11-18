@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AquaFish Dashboard</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap">
+<style>
+:root{--bg:#ECF8FA;--card:#fff;--ink:#0B3A4A;--mute:#5B7F8C;--aqua:#0FB5C9;--deep:#0A6C8A;--ok:#14996F;--okbg:#DDF5EC;--warn:#B5750A;--warnbg:#FDF0D5;--bad:#C93C36;--badbg:#FBE3E1;--na:#6A7F88;--nabg:#E6EEF1;--tr:#1D6FB8;--trbg:#E0EEFB;--line:#D3E8ED;--hero:linear-gradient(135deg,#0A6C8A,#0FB5C9);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#071E26;--card:#0D3140;--ink:#E3F6FA;--mute:#8FB4C0;--line:#1B4655;--okbg:#0F4033;--warnbg:#4A3710;--badbg:#4F1D1B;--nabg:#173845;--trbg:#10375A;--ok:#4FD8A8;--warn:#F2B84B;--bad:#FF8A82;--na:#9DB6BF;--tr:#74B8F5}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#071E26;--card:#0D3140;--ink:#E3F6FA;--mute:#8FB4C0;--line:#1B4655;--okbg:#0F4033;--warnbg:#4A3710;--badbg:#4F1D1B;--nabg:#173845;--trbg:#10375A;--ok:#4FD8A8;--warn:#F2B84B;--bad:#FF8A82;--na:#9DB6BF;--tr:#74B8F5}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:"Noto Sans Thai",system-ui,sans-serif;line-height:1.55;font-size:15px}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+header{background:var(--hero);color:#fff;border-radius:18px;padding:18px 20px;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}
+header h1{margin:0;font-size:24px;font-weight:700}header p{margin:2px 0 0;opacity:.9;font-size:13px}
+.pill{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.18);border-radius:99px;padding:5px 12px;font-size:13px}
+.dot{width:8px;height:8px;border-radius:50%;background:#7CF2C6}.dot.off{background:#FFC9C5}
+select{font:inherit;border-radius:10px;border:0;padding:7px 10px;background:#fff;color:#0B3A4A;font-weight:600}
+nav{display:flex;gap:6px;margin:14px 0;overflow-x:auto}
+nav button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--mute);padding:9px 16px;border-radius:12px;cursor:pointer;white-space:nowrap}
+nav button.on{background:var(--deep);color:#fff;border-color:var(--deep)}
+nav b{background:var(--bad);color:#fff;border-radius:99px;font-size:11px;padding:1px 7px;margin-left:6px}
+.sim{background:var(--card);border:1px dashed var(--aqua);border-radius:14px;padding:10px 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;font-size:13px;color:var(--mute)}
+.sim button,.btn{font:inherit;font-size:13px;font-weight:600;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:99px;padding:5px 12px;cursor:pointer}
+.sim button.on{background:var(--aqua);border-color:var(--aqua);color:#042a33}
+.btn{border-radius:10px;padding:9px 14px;font-size:14px}.btn.pri{background:var(--deep);color:#fff;border-color:var(--deep)}.btn:disabled{opacity:.45;cursor:not-allowed}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.g2{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));margin-top:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
+.card h3{margin:0 0 8px;font-size:15px}.lbl{color:var(--mute);font-size:13px}
+.big{font-size:30px;font-weight:700;line-height:1.2}.big small{font-size:14px;color:var(--mute);font-weight:500;margin-left:3px}
+.tag{display:inline-block;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:600}
+.ok{background:var(--okbg);color:var(--ok)}.bad{background:var(--badbg);color:var(--bad)}.warn{background:var(--warnbg);color:var(--warn)}.na{background:var(--nabg);color:var(--na)}.tr{background:var(--trbg);color:var(--tr)}
+svg.sp{width:100%;height:30px;margin-top:6px}
+.bar{position:relative;height:10px;border-radius:9px;background:var(--nabg);margin:14px 0 4px}
+.bar i{position:absolute;top:0;bottom:0;border-radius:9px;background:var(--aqua);opacity:.55}
+.bar u{position:absolute;top:-4px;width:4px;height:18px;border-radius:3px;background:var(--ink);text-decoration:none}
+.sc{display:flex;justify-content:space-between;font-size:11px;color:var(--mute)}
+.chk{display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}.chk:last-child{border:0}
+.chk span:first-child{font-weight:700;width:18px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500}
+.scroll{overflow-x:auto}
+.al{display:flex;gap:12px;padding:12px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:8px;border-left:5px solid var(--na)}
+.al.bad{border-left-color:var(--bad)}.al.warn{border-left-color:var(--warn)}.al.ok{border-left-color:var(--ok)}.al.tr{border-left-color:var(--tr)}
+.al h4{margin:0;font-size:14px}.al p{margin:2px 0 0;color:var(--mute);font-size:13px}.al time{margin-left:auto;font-size:12px;color:var(--mute);white-space:nowrap}
+.dc{background:#2B2D31;color:#DBDEE1;border-radius:12px;padding:12px 14px;font-size:13px;border-left:4px solid #0FB5C9}
+.dc b{color:#fff}
+input{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:9px;padding:7px 9px;width:100%}
+.note{font-size:12.5px;color:var(--mute);background:var(--nabg);border-radius:10px;padding:9px 12px;margin-top:10px}
+footer{text-align:center;color:var(--mute);font-size:12px;margin:18px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+ <div><h1>AquaFish</h1><p>ประเมินสภาพน้ำตามชนิดปลา พร้อม AI กำกับการจ่ายอาหาร</p></div>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+  <span class="pill"><span class="dot" id="dot"></span><span id="conn"></span></span>
+  <button class="btn" id="usb" onclick="usb()"></button>
+  <select id="fish" aria-label="เลือกชนิดปลา"><option value="betta">ปลากัด</option><option value="guppy">ปลาหางนกยูง</option></select>
+ </div>
+</header>
+<nav id="nav"></nav>
+<div class="sim"><span>โหมดจำลอง (สำหรับสาธิต):</span><span id="scs"></span></div>
+<main id="main"></main>
+<footer><span id="foot"></span> · ไม่ได้วัดแอมโมเนีย ไนไตรต์ หรือออกซิเจนละลายน้ำ จึงไม่รับรองว่าน้ำปลอดภัย</footer>
+</div>
+<script>
+var TH=0.60,$=function(s){return document.querySelector(s)};
+var P={betta:{n:'ปลากัด',en:'Betta',t:[24,30],p:[6.0,7.5],tip:'เลี้ยงทีละตัว ไม่ประเมินการเลี้ยงรวม'},guppy:{n:'ปลาหางนกยูง',en:'Guppy',t:[22,28],p:[6.8,7.8],tip:'ประเมินทีละชนิด ไม่ประเมินการเลี้ยงรวม'}};
+var SC={normal:'ปกติ',ph:'pH นอกเกณฑ์',ai:'AI พบความผิดปกติ',stale:'ข้อมูลเซนเซอร์หลุด',low:'อาหารใกล้หมด'};
+var pad=function(n){return String(n).padStart(2,'0')};
+var hm=function(){var d=new Date();return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())};
+var S={tab:'dash',fish:'betta',sc:'normal',paused:false,reason:'',n:0,mc:2,
+ v:{t:27.0,p:7.0,ec:320,tu:12,lv:true,m:184,age:3,ai:0.28},h:{t:[],p:[],ec:[],tu:[]},
+ alerts:[{sev:'ok',t:'จ่ายมื้อเช้าสำเร็จ',m:'meal_id M-0001 · มวลลดลง 2.1 g',time:'08:00:04'},{sev:'tr',t:'เชื่อมต่อ Gateway สำเร็จ',m:'ESP-NOW ACK ปกติ · Firebase เชื่อมต่อผ่าน HTTPS',time:'07:58:10'}],
+ meals:[{id:'M-0001',time:'08:00',b:188.3,a:186.2,s:'จ่ายแล้ว'},{id:'M-0002',time:'18:00 (เมื่อวาน)',b:190.4,a:188.3,s:'จ่ายแล้ว'}],
+ tests:[]};
+// ---- Live data from the board over USB (Web Serial, Chrome/Edge only) ----
+// Reads the lines the firmware prints, e.g. "temp: 27.31 C".
+var L={on:false,stop:false,rd:null,t:null,tAt:0,err:false};
+function tLost(){return L.on&&(L.err||L.t===null||Date.now()-L.tAt>10000)}
+function onLine(s){var m=/temp:\s*(-?\d+(?:\.\d+)?)\s*C/.exec(s);
+ if(m){L.t=parseFloat(m[1]);L.tAt=Date.now();L.err=false;return}
+ if(/probe not found/.test(s)){if(!L.err)add('bad','ไม่พบโพรบอุณหภูมิ','DS18B20 ไม่ตอบสนอง ตรวจสายและตัวต้านทาน pull-up');L.err=true}}
+async function usb(){
+ if(L.on){L.stop=true;try{await L.rd.cancel()}catch(e){}return}
+ if(!('serial' in navigator)){alert('เบราว์เซอร์นี้ไม่รองรับ Web Serial กรุณาเปิดด้วย Chrome หรือ Edge บนคอมพิวเตอร์');return}
+ var port;try{port=await navigator.serial.requestPort()}catch(e){return}
+ try{await port.open({baudRate:115200})}catch(e){alert('เปิดพอร์ตไม่ได้ ปิด Serial Monitor ก่อนแล้วลองใหม่\n'+e.message);return}
+ L.on=true;L.stop=false;L.t=null;L.tAt=Date.now();L.err=false;
+ add('tr','เชื่อมต่อบอร์ดผ่าน USB','อ่านอุณหภูมิจริงจาก DS18B20 ที่ 115200 baud');render();
+ var dec=new TextDecoder(),buf='';
+ try{L.rd=port.readable.getReader();
+  while(!L.stop){var r=await L.rd.read();if(r.done)break;buf+=dec.decode(r.value,{stream:true});var a=buf.split('\n');buf=a.pop();a.forEach(onLine)}
+ }catch(e){add('bad','การเชื่อมต่อ USB หลุด',e.message)}
+ try{L.rd.releaseLock();await port.close()}catch(e){}
+ L.on=false;add('tr','ตัดการเชื่อมต่อบอร์ด','กลับไปใช้ค่าจำลองทั้งหมด');render()}
+function add(sev,t,m){S.alerts.unshift({sev:sev,t:t,m:m,time:hm()});S.alerts=S.alerts.slice(0,30)}
+function inR(x,r){return x>=r[0]&&x<=r[1]}
+function stale(){return S.v.age>60}
+function rng(k){var p=P[S.fish],v=S.v;if(stale())return['na','ข้อมูลไม่พอ'];if(k=='t'&&tLost())return['na','ไม่มีค่าจากเซนเซอร์'];return inR(v[k],k=='t'?p.t:p.p)?['ok','เข้าเกณฑ์ที่วัดได้']:['bad','นอกเกณฑ์']}
+function checks(){var p=P[S.fish],v=S.v;var r=[rng('t'),rng('p')];
+ return[{n:'ข้อมูลสด (ไม่เกิน 60 วินาที)',ok:!stale(),d:'อัปเดตล่าสุด '+v.age+' วินาทีที่แล้ว'},
+ {n:'ค่าอยู่ในช่วงโปรไฟล์'+p.n,ok:r[0][0]=='ok'&&r[1][0]=='ok',d:'อุณหภูมิ: '+r[0][1]+' · pH: '+r[1][1]},
+ {n:'ระดับน้ำถึงจุดกำหนด',ok:v.lv,d:v.lv?'เซนเซอร์ SEN0204 ตรวจพบน้ำ':'น้ำต่ำกว่าจุดกำหนด'},
+ {n:'อาหารคงเหลือในถังจ่าย',ok:v.m>=10,d:v.m.toFixed(1)+' g (ขั้นต่ำ 10 g)'},
+ {n:'AI Anomaly Detection พร้อมและปกติ',ok:!stale()&&v.ai<TH,d:stale()?'AI ไม่พร้อม (ไม่มีข้อมูลล่าสุด)':'คะแนน '+v.ai.toFixed(2)+' (เกณฑ์ '+TH.toFixed(2)+')'}]}
+function allOk(){return checks().every(function(c){return c.ok})}
+function setSc(k){if(k==S.sc)return;S.sc=k;
+ var m={ph:['warn','pH นอกเกณฑ์โปรไฟล์'+P[S.fish].n,'pH เกินช่วง '+P[S.fish].p.join('–')+' ถ้าถึงมื้อต่อไป ระบบจะพักการจ่าย'],
+ ai:['bad','AI พบความผิดปกติ — พักการจ่าย','Isolation Forest คะแนนเกินเกณฑ์ ค่า EC และความขุ่นเปลี่ยนผิดปกติ'],
+ stale:['bad','ข้อมูลเซนเซอร์เก่าเกิน 60 วินาที','Node ไม่ส่งข้อมูลมา · ข้อมูลไม่พอสำหรับประเมิน'],
+ low:['warn','อาหารคงเหลือต่ำ','ต่ำกว่า 10 g กรุณาเติมอาหารก่อนมื้อถัดไป'],
+ normal:['ok','กลับสู่ภาวะปกติ','ค่าทั้งหมดกลับเข้าเกณฑ์ ผู้ดูแลยังต้องยืนยันเปิดการจ่ายอัตโนมัติหากถูกพักไว้']}[k];
+ add(m[0],m[1],m[2]);
+ if(k=='ai'){S.paused=true;S.reason='AI พบความผิดปกติ'}
+ if(k=='stale'){S.v.age=70}
+ render();}
+function resume(){if(!allOk())return;S.paused=false;S.reason='';add('tr','ผู้ดูแลเปิดการจ่ายอัตโนมัติอีกครั้ง','ตรวจเงื่อนไขทั้ง 5 ข้อผ่านแล้ว');render()}
+function meal(){var id='M-'+pad(++S.mc).padStart(4,'0');var v=S.v;var t=pad(new Date().getHours())+':'+pad(new Date().getMinutes());
+ var bad=checks().filter(function(c){return!c.ok}).map(function(c){return c.n});
+ if(S.paused||bad.length){var why=S.paused&&!bad.length?'ถูกพักไว้ รอผู้ดูแลยืนยัน':bad.join(', ');S.paused=true;S.reason=why;
+  S.meals.unshift({id:id,time:t,b:v.m,a:v.m,s:'พักมื้อ'});add('bad','พักมื้อ '+id,'เหตุผล: '+why+' · ต้องตรวจสอบก่อนเปิดจ่ายอัตโนมัติอีกครั้ง')}
+ else{var d=2+Math.random()*.3,b=v.m;v.m-=d;S.meals.unshift({id:id,time:t,b:b,a:v.m,s:'จ่ายแล้ว'});add('ok','จ่ายอาหารสำเร็จ '+id,'มวลลดลง '+d.toFixed(1)+' g (แสดงว่าอาหารออกจากถังจ่าย ไม่ยืนยันว่าปลากินแล้ว)')}
+ render()}
+function tick(){var v=S.v,k=S.sc,tg={t:27,p:7.0,ec:320,tu:12,ai:.28};
+ if(k=='ph')tg.p=S.fish=='betta'?8.2:8.4;if(k=='ai'){tg.ec=800;tg.tu=48;tg.ai=.82;}
+ if(L.on){if(L.t!==null)v.t=L.t}else v.t+=(tg.t-v.t)*.25+(Math.random()-.5)*.12;
+ v.p+=(tg.p-v.p)*.25+(Math.random()-.5)*.03;
+ v.ec+=(tg.ec-v.ec)*.25+(Math.random()-.5)*4;v.tu+=(tg.tu-v.tu)*.25+(Math.random()-.5)*.6;
+ v.ai=Math.max(.05,Math.min(.97,v.ai+(tg.ai-v.ai)*.3+(Math.random()-.5)*.02));
+ if(k=='stale')v.age+=2;else if(L.on)v.age=Math.round((Date.now()-L.tAt)/1000);else v.age=2+Math.floor(Math.random()*3);
+ if(k=='low')v.m=Math.min(v.m,6);else if(v.m<10)v.m=180;
+ ['t','p','ec','tu'].forEach(function(x){S.h[x].push(v[x]);if(S.h[x].length>30)S.h[x].shift()});
+ if(k!='stale'||true){}
+ if(S.tab=='dash'||!(document.activeElement&&document.activeElement.tagName=='INPUT'))render();}
+function spark(a,c){if(a.length<2)return'';var mn=Math.min.apply(0,a),mx=Math.max.apply(0,a),r=(mx-mn)||1;
+ var pts=a.map(function(y,i){return(i/(a.length-1)*100).toFixed(1)+','+(26-(y-mn)/r*22).toFixed(1)}).join(' ');
+ return'<svg class="sp" viewBox="0 0 100 30" preserveAspectRatio="none"><polyline fill="none" stroke="'+c+'" stroke-width="1.8" stroke-linejoin="round" vector-effect="non-scaling-stroke" points="'+pts+'"/></svg>'}
+function tag(s){return'<span class="tag '+s[0]+'">'+s[1]+'</span>'}
+function trend(x,base){var d=(x-base)/base*100;return['tr','ติดตามแนวโน้ม '+(d>=0?'+':'')+d.toFixed(0)+'%']}
+function bar(val,r,mn,mx,u){var f=function(x){return Math.max(0,Math.min(100,(x-mn)/(mx-mn)*100))};
+ return'<div class="bar"><i style="left:'+f(r[0])+'%;width:'+(f(r[1])-f(r[0]))+'%"></i><u style="left:calc('+f(val)+'% - 2px)"></u></div><div class="sc"><span>'+mn+u+'</span><span>ช่วงเหมาะสม '+r[0]+'–'+r[1]+u+'</span><span>'+mx+u+'</span></div>'}
+function dash(){var v=S.v,p=P[S.fish],c=checks(),ok=allOk(),an=!stale()&&v.ai>=TH;
+ var cards=[['อุณหภูมิน้ำ',v.t.toFixed(1),'°C',rng('t'),'t','#0FB5C9','ช่วง '+p.t.join('–')+' °C'],
+ ['pH',v.p.toFixed(2),'',rng('p'),'p','#0A6C8A','ช่วง '+p.p.join('–')],
+ ['ค่าการนำไฟฟ้า (EC)',Math.round(v.ec),'µS/cm',trend(v.ec,320),'ec','#1D6FB8','ใช้ติดตามการเปลี่ยนแปลง ไม่แปลงเป็น GH/KH'],
+ ['ความขุ่นสัมพัทธ์',v.tu.toFixed(0),'%',trend(v.tu,12),'tu','#14996F','ค่าสัมพัทธ์ ไม่ใช่ NTU']];
+ var h='<div class="grid">'+cards.map(function(x){return'<div class="card"><div class="lbl">'+x[0]+' '+tag(x[4]=='t'&&L.on?['tr','ค่าจริง']:['na','จำลอง'])+'</div><div class="big">'+x[1]+'<small>'+x[2]+'</small></div>'+tag(x[3])+spark(S.h[x[4]],x[5])+'<div class="lbl">'+x[6]+'</div></div>'}).join('')+
+ '<div class="card"><div class="lbl">ระดับน้ำ (Gateway)</div><div class="big" style="font-size:22px">'+(v.lv?'ถึงจุดกำหนด':'ต่ำกว่าจุดกำหนด')+'</div>'+tag(v.lv?['ok','ปกติ']:['bad','ผิดปกติ'])+'<div class="lbl" style="margin-top:8px">SEN0204 ติดนอกผนังถัง</div></div>'+
+ '<div class="card"><div class="lbl">อาหารในถังจ่าย</div><div class="big">'+v.m.toFixed(0)+'<small>g</small></div>'+tag(v.m>=10?['ok','เพียงพอ']:['warn','ใกล้หมด'])+'<div class="lbl" style="margin-top:8px">Load cell + HX711</div></div></div>';
+ h+='<div class="g2"><div class="card"><h3>AI Anomaly Detection</h3><div class="lbl">Isolation Forest บน Laptop · ค่าปัจจุบัน + สถิติย้อนหลัง 10 นาที (อุณหภูมิ, pH, EC, ความขุ่น)</div>'+
+ '<div style="display:flex;align-items:center;gap:12px;margin-top:8px"><div class="big">'+v.ai.toFixed(2)+'</div>'+(stale()?tag(['na','AI ไม่พร้อม']):an?tag(['bad','พบความผิดปกติ']):tag(['ok','ปกติ']))+'</div>'+
+ '<div class="bar"><i style="left:0;width:'+(v.ai*100)+'%;background:'+(an?'var(--bad)':'var(--aqua)')+'"></i><u style="left:'+TH*100+'%"></u></div><div class="sc"><span>0</span><span>เกณฑ์ที่ตรึงหลัง validation '+TH.toFixed(2)+'</span><span>1</span></div>'+
+ '<div class="note">เมื่อพบความผิดปกติ ระบบจะพักการจ่ายและแจ้งผู้ดูแล</div></div>'+
+ '<div class="card"><h3>การจ่ายอาหาร</h3>'+(S.paused?tag(['bad','พักการจ่าย'])+' <span class="lbl">'+S.reason+'</span>':ok?tag(['ok','พร้อมจ่ายมื้อถัดไป'])+' <span class="lbl">18:00 · 1 ส่วน</span>':tag(['warn','จะพักมื้อหากถึงเวลาตอนนี้']))+
+ '<div style="margin-top:6px">'+c.map(function(x){return'<div class="chk"><span style="color:var(--'+(x.ok?'ok':'bad')+')">'+(x.ok?'✓':'✕')+'</span><div>'+x.n+'<div class="lbl">'+x.d+'</div></div></div>'}).join('')+'</div>'+
+ '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn pri" onclick="meal()">จำลองถึงเวลามื้อ</button><button class="btn" onclick="resume()" '+(S.paused&&ok?'':'disabled')+'>ผู้ดูแลยืนยันเปิดจ่ายอัตโนมัติ</button></div></div></div>';
+ h+='<div class="card" style="margin-top:12px"><h3>ประวัติมื้ออาหาร</h3><div class="scroll"><table><tr><th>meal_id</th><th>เวลา</th><th>มวลก่อน (g)</th><th>มวลหลัง (g)</th><th>ลดลง (g)</th><th>สถานะ</th></tr>'+
+ S.meals.slice(0,6).map(function(m){return'<tr><td>'+m.id+'</td><td>'+m.time+'</td><td>'+m.b.toFixed(1)+'</td><td>'+m.a.toFixed(1)+'</td><td>'+(m.b-m.a).toFixed(1)+'</td><td>'+tag(m.s=='จ่ายแล้ว'?['ok','จ่ายแล้ว']:['bad','พักมื้อ'])+'</td></tr>'}).join('')+'</table></div></div>';
+ return h}
+function prof(){var v=S.v,p=P[S.fish],rt=rng('t'),rp=rng('p');
+ var h='<div class="g2"><div class="card"><h3>โปรไฟล์: '+p.n+' ('+p.en+')</h3><div class="lbl">'+p.tip+'</div>'+
+ '<div style="margin-top:12px"><b>อุณหภูมิ</b> '+tag(rt)+bar(v.t,p.t,18,36,'°C')+'</div><div style="margin-top:18px"><b>pH</b> '+tag(rp)+bar(v.p,p.p,5,9,'')+'</div>'+
+ '<div class="note">ช่วงค่าในหน้านี้เป็นตัวอย่างสำหรับจำลอง ระบบจริงใช้ช่วงอุณหภูมิและ pH จากเอกสาร OATA พร้อมแหล่งอ้างอิงและรุ่นข้อมูล</div></div>'+
+ '<div class="card"><h3>ขอบเขตการแปลผล</h3>'+
+ '<div class="chk"><span style="color:var(--ok)">✓</span><div>เทียบอุณหภูมิและ pH กับโปรไฟล์ที่เลือก<div class="lbl">แสดง เข้าเกณฑ์ที่วัดได้ / นอกเกณฑ์ / ข้อมูลไม่พอ</div></div></div>'+
+ '<div class="chk"><span style="color:var(--tr)">~</span><div>EC และความขุ่นใช้ติดตามแนวโน้ม<div class="lbl">ไม่แปลง EC เป็น GH/KH</div></div></div>'+
+ '<div class="chk"><span style="color:var(--bad)">✕</span><div>ไม่ได้วัดแอมโมเนีย ไนไตรต์ ออกซิเจนละลายน้ำ<div class="lbl">จึงไม่รับรองว่าปลาอยู่รอดหรือน้ำปลอดภัย</div></div></div></div></div>';
+ h+='<div class="card" style="margin-top:12px"><h3>ผลชุดทดสอบ (กรอกเอง)</h3><div class="lbl">แยกจากค่าที่วัดอัตโนมัติ ใช้ประกอบการตรวจสอบเท่านั้น</div>'+
+ '<div class="grid" style="margin-top:10px;align-items:end"><div><div class="lbl">แอมโมเนีย (ppm)</div><input id="tn" type="number" step="0.01" placeholder="0.00"></div><div><div class="lbl">ไนไตรต์ (ppm)</div><input id="tt" type="number" step="0.01" placeholder="0.00"></div><button class="btn pri" onclick="addT()">บันทึกพร้อมเวลา</button></div>'+
+ (S.tests.length?'<div class="scroll"><table style="margin-top:10px"><tr><th>เวลา</th><th>แอมโมเนีย</th><th>ไนไตรต์</th><th>แหล่งที่มา</th></tr>'+S.tests.map(function(t){return'<tr><td>'+t.time+'</td><td>'+t.a+'</td><td>'+t.n+'</td><td>'+tag(['na','กรอกด้วยมือ'])+'</td></tr>'}).join('')+'</table></div>':'<div class="note">ยังไม่มีผลทดสอบ กรอกค่าด้านบนเพื่อบันทึก</div>')+'</div>';
+ return h}
+function addT(){var a=$('#tn').value,n=$('#tt').value;if(a===''&&n==='')return;S.tests.unshift({time:hm(),a:a||'-',n:n||'-'});render()}
+function alr(){var a=S.alerts,l=a[0];
+ var h='<div class="g2" style="margin-top:0"><div><h3 style="margin:0 0 8px">รายการแจ้งเตือน</h3>'+a.map(function(x){return'<div class="al '+x.sev+'"><div><h4>'+x.t+'</h4><p>'+x.m+'</p></div><time>'+x.time+'</time></div>'}).join('')+'</div>'+
+ '<div><h3 style="margin:0 0 8px">ตัวอย่างข้อความ Discord</h3><div class="dc"><b>AquaFish Bot</b> <span style="opacity:.6">วันนี้ '+l.time+'</span><div style="margin-top:6px"><b>'+l.t+'</b></div><div>'+l.m+'</div><div style="margin-top:6px;opacity:.7">ชนิดปลา: '+P[S.fish].n+' · ข้อมูลล่าสุด '+S.v.age+' วินาทีที่แล้ว · ดูรายละเอียดที่ Dashboard</div></div>'+
+ '<div class="note">แจ้งเตือนเมื่อ: ค่านอกเกณฑ์ · AI พบความผิดปกติ · ข้อมูลเก่า/เซนเซอร์หลุด · อาหารใกล้หมด · พักหรือจ่ายมื้อ</div></div></div>';
+ return h}
+function render(){
+ $('#usb').textContent=L.on?'ตัดการเชื่อมต่อ':'เชื่อมต่อบอร์ด (USB)';
+ $('#foot').textContent=L.on?'อุณหภูมิเป็นค่าจริงจากบอร์ด ค่าอื่นเป็นการจำลอง':'ข้อมูลทั้งหมดเป็นการจำลอง';
+ $('#conn').textContent=(L.on?'บอร์ดเชื่อมต่อผ่าน USB':'โหมดจำลอง')+' · ข้อมูลล่าสุด '+S.v.age+' วินาทีที่แล้ว';$('#dot').className='dot'+(stale()?' off':'');
+ var nb=S.alerts.filter(function(a){return a.sev=='bad'||a.sev=='warn'}).length;
+ $('#nav').innerHTML=[['dash','Dashboard'],['prof','Fish Profile'],['alr','แจ้งเตือน']].map(function(t){return'<button class="'+(S.tab==t[0]?'on':'')+'" onclick="S.tab=\''+t[0]+'\';render()">'+t[1]+(t[0]=='alr'&&nb?'<b>'+nb+'</b>':'')+'</button>'}).join('');
+ $('#scs').innerHTML=Object.keys(SC).map(function(k){return'<button class="'+(S.sc==k?'on':'')+'" onclick="setSc(\''+k+'\')">'+SC[k]+'</button>'}).join(' ');
+ $('#main').innerHTML=S.tab=='dash'?dash():S.tab=='prof'?prof():alr()}
+$('#fish').onchange=function(e){S.fish=e.target.value;add('tr','เปลี่ยนโปรไฟล์เป็น'+P[S.fish].n,'ใช้ช่วงอุณหภูมิและ pH ของ'+P[S.fish].n);render()};
+for(var i=0;i<20;i++)tick();render();setInterval(tick,2000);
+</script>
+</body>
+</html>
