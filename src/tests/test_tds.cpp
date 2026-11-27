@@ -1,5 +1,5 @@
 // Bench test: TDS Meter V1.0.
-// Wiring: red -> 3.3V, black -> GND, yellow -> GPIO35 (no divider)
+// Wiring: red -> 3.3V, black -> GND, yellow (A) -> GPIO33 / D33 (no divider)
 // Expect: probe in air = ~0 ppm. Tap water = roughly 50-300 ppm.
 //         Add a pinch of salt = ppm jumps up.
 #include <Arduino.h>
