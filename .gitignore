@@ -12,3 +12,9 @@ Claude.md
 
 # Local credentials (template: include/secrets.example.h)
 include/secrets.h
+
+# Dashboard local config (template: dashboard/config.example.js)
+dashboard/config.js
+
+# Non-code project resources (videos, audio, subtitles, drafts)
+resources/
