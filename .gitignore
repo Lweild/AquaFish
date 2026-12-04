@@ -16,5 +16,10 @@ include/secrets.h
 # Dashboard local config (template: dashboard/config.example.js)
 dashboard/config.js
 
+# AI (ai/): local Python env, caches, fake training data
+ai/.venv/
+__pycache__/
+ai/data/fake.csv
+
 # Non-code project resources (videos, audio, subtitles, drafts)
 resources/
