@@ -6,10 +6,15 @@
 #include <math.h>
 
 // ---- pH: E-201-C module (Po output, after undoing the divider) ----
-// Uncalibrated defaults for this module type: about 2.5 V at pH 7,
-// voltage goes UP in acid and DOWN in base.
-constexpr float PH_VOLTS_AT_7  = 2.50f;
-constexpr float PH_VOLTS_PER_PH = 0.18f;
+// Voltage goes UP in acid and DOWN in base.
+// One-point (offset only) calibration, 2026-12-04: probe settled in tap water at
+// about 1.88 V (dashboard showed pH ~10.44 with the old 2.50 V default).
+// Tap water is not a buffer; we take it as PH_CAL_PH. Redo this with pH 7 / pH 4
+// buffer solutions if we get them: that fixes the slope too.
+constexpr float PH_CAL_VOLTS    = 1.88f;  // measured Po (after divider) in the reference water
+constexpr float PH_CAL_PH       = 7.0f;   // pH we assume that water has
+constexpr float PH_VOLTS_PER_PH = 0.18f;  // slope: module default, not yet measured
+constexpr float PH_VOLTS_AT_7   = PH_CAL_VOLTS + (PH_CAL_PH - 7.0f) * PH_VOLTS_PER_PH;
 
 inline float phFromVolts(float volts) {
   return 7.0f + (PH_VOLTS_AT_7 - volts) / PH_VOLTS_PER_PH;

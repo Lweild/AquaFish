@@ -19,12 +19,19 @@ constexpr float PH_R_TOP    = 1000.0f;  // 1k
 constexpr float PH_R_BOTTOM = 2000.0f;  // 2k
 constexpr float PH_DIVIDER_RATIO = (PH_R_TOP + PH_R_BOTTOM) / PH_R_BOTTOM;  // = 1.5
 
-// ---- Gateway: turbidity, load cell (+ water level, servo: pins TBD) ----
+// ---- Gateway: turbidity, water level, stop button, servo ----
+// Manual stop (E2 + safety rule): the dev board's own BOOT button, so no extra wiring.
+// The board has a pull-up on GPIO0, so the pin reads LOW only while pressed.
+// GPIO0 is a boot-mode pin: holding it during reset enters firmware-download mode instead.
+constexpr int PIN_STOP_BUTTON = 0;
 constexpr int PIN_TURBIDITY = 34;  // via 10k/20k divider (sensor is 5 V)
-constexpr int PIN_HX711_DT  = 16;
-constexpr int PIN_HX711_SCK = 17;
 // Resistive water level strip (3-pin "Water Sensor": S, +, -).
+// Guards the turbidity sensor: its top part (board side) must stay dry, so the strip
+// is mounted to detect water rising to a danger line just below that top part.
 // Powered from a GPIO, not 3.3 V, so it is only on while reading:
 // constant current through wet traces corrodes them within weeks.
 constexpr int PIN_WATER_LEVEL = 33;  // S, direct (sensor powered at 3.3 V, so S <= 3.3 V)
 constexpr int PIN_WATER_POWER = 27;  // drives the sensor's "+" pin
+// Feeder servo (brown = GND, red = 5 V / VIN, yellow = signal). GPIO18 is a plain
+// output: not ADC, not a boot-mode pin, so the servo can't block startup.
+constexpr int PIN_SERVO = 18;
