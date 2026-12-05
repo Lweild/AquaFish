@@ -23,3 +23,7 @@ ai/data/fake.csv
 
 # Non-code project resources (videos, audio, subtitles, drafts)
 resources/
+
+# AI: rebuilt by train.py / fetch_supabase.py (normal.csv is kept for retraining)
+ai/model.joblib
+ai/data/raw.csv

@@ -49,6 +49,9 @@ if __name__ == "__main__":
     ap.add_argument("--node", default="node1", help="ฝึกจากทีละ node (ค่าเฉลี่ยข้าม node ไม่มีความหมาย)")
     ap.add_argument("--start")
     ap.add_argument("--end", help="ไม่รวมเวลานี้")
+    ap.add_argument("--exclude", action="append", default=[], metavar="START/END",
+                    help='ช่วงที่ไม่ใช่ภาวะปกติ (เช่น มีคนจับโพรบ) เวลาไทย ใส่ได้หลายครั้ง: '
+                         '--exclude "2026-12-04 21:49/2026-12-04 21:52" (ไม่รวม END)')
     a = ap.parse_args()
 
     rows = fetch(a.node, a.start, a.end)
@@ -66,6 +69,11 @@ if __name__ == "__main__":
     os.makedirs(os.path.join(BASE, "data"), exist_ok=True)
     df.to_csv(os.path.join(BASE, "data", "raw.csv"), index=False)
     per_min = per_minute(df.set_index("ts"))
+    for span in a.exclude:  # ตัดเป็นรายนาที; features() ใช้หน้าต่างตามเวลา จึงไม่เอาค่าข้ามช่องที่ตัดไปปน
+        start, end = (pd.Timestamp(s.strip()) for s in span.split("/"))
+        drop = (per_min.index >= start) & (per_min.index < end)
+        per_min = per_min[~drop]
+        print(f"excluded {span}: {int(drop.sum())} min")
     if per_min.empty:
         missing = [c for c in COLS if df[c].isna().all()]
         raise SystemExit(f"ไม่มีนาทีไหนที่เซนเซอร์ครบ (คอลัมน์ที่ว่างทั้งหมด: {missing or 'ไม่มี'})")

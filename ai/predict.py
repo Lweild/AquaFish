@@ -18,14 +18,14 @@ import joblib
 import pandas as pd
 import requests
 
-from train import BASE, COLS, LOCAL_TZ, features, per_minute, to_local  # ชุดเดียวกับตอนฝึก
+from train import BASE, COLS, LOCAL_TZ, MODEL_FILE, features, per_minute, to_local  # ชุดเดียวกับตอนฝึก
 
 URL = os.environ["SUPABASE_URL"].rstrip("/")
 KEY = os.environ["SUPABASE_KEY"]
 H = {"apikey": KEY, "Authorization": f"Bearer {KEY}"}
-M = joblib.load(os.path.join(BASE, "model_v1.joblib"))
+M = joblib.load(os.path.join(BASE, MODEL_FILE))
 if "fake" in M.get("data", "fake"):
-    raise SystemExit("model_v1.joblib ไม่ได้ฝึกจากข้อมูลจริง: รัน fetch_supabase.py แล้ว train.py ใหม่ก่อน")
+    raise SystemExit(f"{MODEL_FILE} ไม่ได้ฝึกจากข้อมูลจริง: รัน fetch_supabase.py แล้ว train.py ใหม่ก่อน")
 RAW = {"temp_c": "t", "ph": "p", "tds_ppm": "tds", "turbidity_v": "tu"}
 FRESH_S = 60  # ข้อมูลเก่ากว่านี้ = AI ไม่พร้อม (เท่ากับที่ Dashboard ใช้)
 
