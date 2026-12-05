@@ -1,0 +1,173 @@
+// AquaFish GATEWAY: what the FreeRTOS tasks share (E1).
+//
+//   ESP-NOW callback --rxQueue--> ingest --uploadQueue--> network --HTTPS--> Supabase
+//                                   ^
+//   sensing --gwBox (mailbox)-------+          control <--events-- console / stop ISR (E2) / OTA (E6)
+//
+// Each task owns its hardware, so nothing needs a lock: only network touches WiFi and
+// the HTTPS client, only sensing reads the gateway's ADC sensors, only control will
+// move the servo. Everything else goes through a queue or the event group.
+#pragma once
+#include <Arduino.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/event_groups.h>
+#include "message.h"
+
+// ---------------------------------------------------------------- Task table
+// All four tasks run on core 1. Core 0 belongs to the WiFi / ESP-NOW driver (priority 23),
+// so a slow TLS handshake here can never starve the radio. On core 1, FreeRTOS always
+// runs the highest-priority task that is ready (not waiting on a queue, event or delay).
+// Arduino's loop() (the serial console in main.cpp) also runs on core 1, at priority 1.
+constexpr BaseType_t APP_CORE = 1;
+
+// Priorities (higher runs first). E1 is graded on the reasons, so be ready to explain them.
+// Worst case to design for: network is busy in a TLS handshake when STOP is pressed.
+// Default values, not yet reviewed by the team.
+constexpr UBaseType_t PRIO_CONTROL = 4;  // safety: STOP must preempt everything, even a TLS handshake
+constexpr UBaseType_t PRIO_INGEST  = 3;  // a full rxQueue LOSES packets; a slow upload only delays them
+constexpr UBaseType_t PRIO_SENSING = 2;  // ~5 ms of work per second, so it never starves anyone below it
+constexpr UBaseType_t PRIO_NETWORK = 1;  // may block for seconds; shares slices with the console (loop)
+
+// Stack sizes in bytes (ESP-IDF counts bytes, not words). The console's "tasks" command
+// prints how much each one never used: shrink or grow these from real numbers.
+constexpr uint32_t STACK_CONTROL = 6144;  // meal checks: NVS + float printf
+constexpr uint32_t STACK_INGEST  = 4096;
+constexpr uint32_t STACK_SENSING = 3072;
+constexpr uint32_t STACK_NETWORK = 8192;  // TLS handshake + JSON + Strings
+
+void controlTask(void*);  // control.cpp: feeding decisions, servo, stop / maintenance
+void ingestTask(void*);   // ingest.cpp:  node packets -> duplicate filter -> upload queue
+void sensingTask(void*);  // sensing.cpp: the gateway's own sensors, once a second
+void networkTask(void*);  // network.cpp: WiFi, Supabase login, one HTTPS insert per row
+
+extern TaskHandle_t hControl, hIngest, hSensing, hNetwork;
+
+// ---------------------------------------------------------------- Messages between tasks
+// One received ESP-NOW frame, copied out of the radio's callback.
+struct RxItem {
+  SensorPacket packet;
+  uint8_t      mac[6];
+  int8_t       rssi;
+  uint32_t     rxMs;   // millis() when it arrived
+};
+
+// One row for public.readings: a node's packet plus the gateway's own turbidity.
+struct Reading {
+  SensorPacket packet;
+  float        turbidity_v;
+  int8_t       water_ok;     // as in GatewaySensors: 1 / 0 / -1 unknown (uploaded as NULL)
+  int8_t       rssi;
+  uint32_t     rxMs;          // millis() when it arrived (only meaningful in this boot)
+  uint32_t     measuredUnix;  // UTC seconds when it arrived, 0 = clock not synced yet (E4)
+};
+
+// The gateway's own sensors, newest values. sensing overwrites, everyone else peeks.
+struct GatewaySensors {
+  float    turbidity_v = NAN;
+  float    water_v     = NAN;  // raw strip voltage, for tuning REACHED_VOLTS
+  int8_t   water_ok    = -1;   // 1 = below the turbidity sensor's danger line, 0 = reached it,
+                               // -1 = unknown (strip not read yet)
+  uint32_t atMs        = 0;    // millis() of this reading
+};
+
+// ---------------------------------------------------------------- Feeding (meal.cpp)
+// The feeder serves one tank, so meals are judged on one node's water. Other nodes
+// are still received and uploaded; they just don't gate this feeder.
+constexpr uint8_t FEED_NODE_ID = 1;
+
+// Newest packet from FEED_NODE_ID, as ingest accepted it.
+struct NodeLatest {
+  SensorPacket packet;
+  uint32_t     rxMs;  // millis() when it arrived
+};
+
+// Newest row of public.ai_results for FEED_NODE_ID, as the network task fetched it.
+struct AiVerdict {
+  bool     fetched     = false;  // false = request failed (no WiFi, not logged in, HTTP error)
+  char     status[12]  = "";     // "normal" / "anomaly" / "unavailable"; "" = no row at all
+  uint32_t createdUnix = 0;      // created_at in UTC seconds, 0 = unknown
+  char     error[48]   = "";     // why fetched is false
+};
+
+constexpr UBaseType_t RX_QUEUE_LEN     = 16;
+constexpr UBaseType_t UPLOAD_QUEUE_LEN = 16;
+
+extern QueueHandle_t rxQueue;      // ESP-NOW callback -> ingest   (RxItem)
+extern QueueHandle_t uploadQueue;  // ingest -> network            (Reading)
+extern QueueHandle_t gwBox;        // sensing -> anyone: length-1 mailbox (GatewaySensors)
+extern QueueHandle_t nodeBox;      // ingest -> control: length-1 mailbox (NodeLatest)
+extern QueueHandle_t aiBox;        // network -> control: length-1 mailbox (AiVerdict)
+
+// ---------------------------------------------------------------- Event group
+// Commands: set by whoever asks, cleared by control once it has handled them.
+constexpr EventBits_t CMD_STOP   = BIT0;  // stop button ISR (E2), console "stop"
+constexpr EventBits_t CMD_MEAL   = BIT1;  // meal time (schedule later), console "meal"
+constexpr EventBits_t CMD_RESUME = BIT2;  // caretaker re-enables auto-feeding, console "resume"
+constexpr EventBits_t CMD_TEST_FEED = BIT3;  // console "feed": one portion by hand, to tune the servo
+constexpr EventBits_t CMD_CHECK  = BIT4;  // console "check": run the meal checks, never feed
+constexpr EventBits_t CMD_MASK   = CMD_STOP | CMD_MEAL | CMD_RESUME | CMD_TEST_FEED | CMD_CHECK;
+
+// Request / reply between control and network (not commands, so not in CMD_MASK).
+constexpr EventBits_t REQ_AI_FETCH   = BIT5;   // control: "fetch the newest AI verdict"
+constexpr EventBits_t EVT_AI_FETCHED = BIT13;  // network: "the answer is in aiBox"
+
+// State: set and cleared only by the task named, read by anyone.
+constexpr EventBits_t ST_WIFI_UP      = BIT8;   // network
+constexpr EventBits_t ST_CLOUD_OK     = BIT9;   // network: the last insert succeeded
+constexpr EventBits_t ST_SERVO_MOVING = BIT10;  // control: sensing skips the ADC meanwhile
+constexpr EventBits_t ST_MAINTENANCE  = BIT11;  // OTA (E6), console "maint": no feeding
+constexpr EventBits_t ST_FEED_PAUSED  = BIT12;  // control: waits for a human to re-enable
+
+extern EventGroupHandle_t events;
+
+// ---------------------------------------------------------------- Shared helpers
+extern uint32_t gatewayBootId;  // NVS boot counter (simulated nodes use it as their boot_id)
+extern volatile bool watchSensors;  // sensing.cpp: console "watch" toggles the live sensor print
+
+// Meal checks and the meal record (meal.cpp). Only controlTask calls these, except
+// selectFish() / currentFish(), which the console uses too.
+struct FishProfile {
+  const char* key;        // console name: "betta", "guppy"
+  const char* name;
+  float tempMin, tempMax; // deg C
+  float phMin,   phMax;
+};
+const FishProfile& currentFish();
+bool selectFish(const char* key);  // saved in NVS; false = unknown name
+void printFishList();
+
+bool mealChecksPass();             // runs and prints every check; true = all passed
+uint32_t mealRecordStart();        // meal_id + "feeding" to NVS BEFORE the servo; 0 = NVS failed
+void mealRecordEnd(uint32_t id, bool finished);  // "done" or "interrupted"
+void mealRecordSkipped(const char* why);
+void mealBootCheck();              // after a reboot: was a meal cut off mid-portion?
+void savePaused(bool paused, const char* why);   // the pause survives a reboot
+bool loadPaused(char* why, size_t n);
+
+bool startEspNow();    // ingest.cpp
+void stopButtonSetup(); // control.cpp: BOOT button -> ISR -> CMD_STOP (E2), after `events` exists
+void networkSetup();   // network.cpp: TLS trust store + outbox, before networkTask starts
+
+// Outbox (E4, buffer.cpp): readings kept in internal flash (LittleFS) while the cloud is
+// unreachable, re-sent oldest first once it is back. Only the network task calls these,
+// except outboxCount(), which anyone may read.
+bool     outboxSetup();                  // mount LittleFS, count what a previous boot left
+bool     outboxPush(const Reading& r);   // false = full or flash error (reading is lost)
+bool     outboxPeek(Reading& r, uint32_t& gwBoot);  // oldest row not yet sent
+void     outboxPop();                    // the row outboxPeek() returned is done
+uint32_t outboxCount();                  // rows waiting
+
+// UTC seconds from NTP, or 0 while the clock has not been synced (after boot, or with no
+// internet since boot). 1700000000 = Nov 2023: anything earlier is the unsynced default.
+#include <time.h>
+inline uint32_t unixNow() {
+  time_t t = time(nullptr);
+  return t > 1700000000 ? (uint32_t)t : 0;
+}
+
+// "rx node1 boot=123 seq=45 (-50 dBm)": the start of every per-packet log line.
+inline void describePacket(char* out, size_t n, const SensorPacket& p, int8_t rssi) {
+  snprintf(out, n, "rx node%u boot=%lu seq=%lu (%d dBm)", p.node_id,
+           (unsigned long)p.boot_id, (unsigned long)p.seq, rssi);
+}
