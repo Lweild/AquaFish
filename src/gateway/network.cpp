@@ -511,5 +511,6 @@ void networkTask(void*) {
     if (xQueueReceive(uploadQueue, &r, wait) == pdTRUE) handleLive(r);
     else                                                drainOne();
     keepWifiUp();
+    otaPoll();  // E6: answer an OTA upload request (blocks this task during the transfer)
   }
 }

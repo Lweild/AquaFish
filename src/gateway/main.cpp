@@ -19,6 +19,8 @@
 // E7: the AI runs on this board (ai.cpp + ai_core.h + generated ai_model.h): every finished
 // minute of node data is scored here. Console "ai" shows it; "ai laptop" falls back to the
 // laptop model (ai/predict.py) for the meal check, "ai edge" switches back.
+// E6: OTA over WiFi (ota.cpp, `pio run -e gateway_ota -t upload`). An upload switches on
+// maintenance mode (no meals) by itself; console "maint" switches it by hand.
 #include "gateway.h"
 #include <WiFi.h>
 #include <Preferences.h>
@@ -167,6 +169,7 @@ void setup() {
                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
+  otaReportBoot();  // after alertQueue exists: an OTA boot raises an alert
   networkSetup();
   aiSetup();  // before ingest starts feeding it: NVS source + self-test against scikit-learn
   if (!startEspNow()) Serial.println("link: ESP-NOW init failed");

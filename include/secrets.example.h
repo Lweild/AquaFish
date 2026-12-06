@@ -19,3 +19,8 @@
 // The gateway's own Supabase Auth user. RLS only lets this user INSERT readings.
 #define GATEWAY_EMAIL    "gateway1@aquafish.local"
 #define GATEWAY_PASSWORD "gateway-user-password"
+
+// ---- OTA firmware update (gateway only, E6) ----
+// Any long random string. Without it the gateway builds with OTA switched off.
+// scripts/ota_auth.py reads it from here for `pio run -e gateway_ota -t upload`.
+#define OTA_PASSWORD "change-me-to-a-long-random-string"

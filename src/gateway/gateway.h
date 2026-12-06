@@ -151,6 +151,12 @@ extern QueueHandle_t aiQueue;      // ingest -> network: on-board verdicts for a
 extern QueueHandle_t alertQueue;   // any task -> network          (Alert)
 extern QueueHandle_t schedBox;     // console -> control: length-1 mailbox (char[SCHED_TEXT_LEN])
 
+// ---- OTA firmware update (E6), ota.cpp ----
+// Bump FW_VERSION before an OTA demo: the gateway prints it at boot and in its OTA alert.
+constexpr char FW_VERSION[] = "gw-2026-12-06";
+void otaReportBoot();  // setup(): print the version, alert if this boot came from an OTA
+void otaPoll();        // networkTask, every pass: start / serve ArduinoOTA
+
 // Queues an alert for the caretaker (Discord via public.alerts). Any task may call it, never
 // an ISR. Never blocks: if the queue is full the alert is printed and dropped. `fmt` is the
 // detail text (printf style). network.cpp sends it; if the cloud is down it is retried
