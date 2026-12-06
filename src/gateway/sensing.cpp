@@ -41,8 +41,20 @@ void sensingTask(void*) {
       gs.turbidity_v = readTurbidityVolts();
       gs.water_v     = readWaterVolts();
       reached        = updateWaterReached(gs.water_v, reached);
+      int8_t before  = gs.water_ok;
       gs.water_ok    = reached ? 0 : 1;   // water_ok = still below the danger line
       gs.atMs        = millis();
+      // Alert on changes only (updateWaterReached has hysteresis, so no flapping). The first
+      // reading after boot (before = -1) alerts only if the water is already too high.
+      if (gs.water_ok != before && (before >= 0 || gs.water_ok == 0)) {
+        if (gs.water_ok == 0)
+          raiseAlert(0, "water_level", "critical", "Water reached the danger line",
+                     "the turbidity sensor's top part may get wet: lower the water level (strip %.2f V)",
+                     gs.water_v);
+        else
+          raiseAlert(0, "water_level", "info", "Water back below the danger line",
+                     "the turbidity sensor's top part is clear again (strip %.2f V)", gs.water_v);
+      }
       xQueueOverwrite(gwBox, &gs);
       if (watchSensors && ++reads % PRINT_EVERY == 0) printSensors(gs);
     }

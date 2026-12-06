@@ -1,7 +1,8 @@
 // Network task: the ONLY code that touches WiFi, the TLS socket and the Supabase session.
 // It takes Readings from uploadQueue and inserts one row each into public.readings.
 // Rows it can't deliver go to the flash outbox (buffer.cpp) and are re-sent later (E4).
-// On control's REQ_AI_FETCH it also reads the newest ai_results row for a meal check.
+// On control's REQ_AI_FETCH it also reads the newest ai_results row for a meal check,
+// and it sends queued caretaker alerts to public.alerts (Discord).
 // Everything here may block for seconds (WiFi reconnect, TLS handshake, HTTP timeout).
 // That is fine because this task waits alone: sensing, ingest and control keep running.
 #include "gateway.h"
@@ -213,6 +214,16 @@ static void putReal(JsonDocument& doc, const char* key, float value, float scale
   else doc[key] = roundf(value * scale) / scale;
 }
 
+// UTC seconds -> "2026-12-05T08:00:00Z".
+static void putTime(JsonDocument& doc, const char* key, uint32_t unix) {
+  time_t t = unix;
+  struct tm utc;
+  gmtime_r(&t, &utc);
+  char iso[24];
+  strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  doc[key] = iso;
+}
+
 static String buildRow(const Reading& r) {
   const SensorPacket& p = r.packet;
   JsonDocument doc;
@@ -228,31 +239,25 @@ static String buildRow(const Reading& r) {
   // food_g (removed load cell) stays NULL.
   // measured_at: when the gateway received it, so a row re-sent from the outbox keeps its
   // real time. Unknown (no NTP yet) = left out, and the database default now() is used.
-  if (r.measuredUnix) {
-    time_t t = r.measuredUnix;
-    struct tm utc;
-    gmtime_r(&t, &utc);
-    char iso[24];
-    strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", &utc);
-    doc["measured_at"] = iso;
-  }
+  if (r.measuredUnix) putTime(doc, "measured_at", r.measuredUnix);
   String body;
   serializeJson(doc, body);
   return body;
 }
 
-// Inserts one row. Returns the HTTP status or a negative error; *errText explains failures.
-static int insertRow(const String& body, String* errText) {
+// Inserts one row into `table` (path "/rest/v1/<table>"). Returns the HTTP status or a
+// negative error; *errText explains failures.
+static int insertRow(const char* path, const String& body, String* errText) {
   if (!ensureSession()) { *errText = "skipped: not logged in"; return -1001; }
 
   String resp;
   // return=minimal: no row echoed back, a plain 201 is all we need.
-  int code = supabaseRequest("/rest/v1/readings", &body, true, "return=minimal", &resp);
+  int code = supabaseRequest(path, &body, true, "return=minimal", &resp);
   if (code == 401) {
     // Token expired or revoked: renew once and retry the same row.
     Serial.println("  HTTP 401, renewing session");
     if (renewSession()) {
-      code = supabaseRequest("/rest/v1/readings", &body, true, "return=minimal", &resp);
+      code = supabaseRequest(path, &body, true, "return=minimal", &resp);
     } else {
       nextLoginAttemptMs = millis() + LOGIN_RETRY_MS;
     }
@@ -282,7 +287,7 @@ static bool cloudBackingOff() { return (int32_t)(millis() - cloudRetryAtMs) < 0;
 
 static Outcome tryUpload(const Reading& r, const char* who) {
   String err;
-  int code = insertRow(buildRow(r), &err);
+  int code = insertRow("/rest/v1/readings", buildRow(r), &err);
   Outcome o = classify(code);
   if (o == Outcome::RETRY) {
     xEventGroupClearBits(events, ST_CLOUD_OK);
@@ -348,6 +353,60 @@ static bool drainOne() {
   outboxPop();
   if (outboxCount() == 0) Serial.println("outbox: empty, all buffered rows sent");
   return true;
+}
+
+// ---------------------------------------------------------------- Alerts (Discord)
+// raiseAlert() may run in any task: it only formats the text and queues it. The network
+// task sends it to public.alerts; a database trigger posts it to Discord.
+void raiseAlert(uint8_t nodeId, const char* kind, const char* severity, const char* title,
+                const char* fmt, ...) {
+  Alert a{};
+  a.node_id = nodeId;
+  snprintf(a.kind, sizeof(a.kind), "%s", kind);
+  snprintf(a.severity, sizeof(a.severity), "%s", severity);
+  snprintf(a.title, sizeof(a.title), "%s", title);
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(a.detail, sizeof(a.detail), fmt, args);
+  va_end(args);
+  a.raisedUnix = unixNow();
+  Serial.printf("alert [%s] %s: %s\n", a.severity, a.title, a.detail);
+  if (xQueueSend(alertQueue, &a, 0) != pdTRUE) Serial.println("alert: queue full, not sent");
+}
+
+static String buildAlert(const Alert& a) {
+  JsonDocument doc;
+  if (a.node_id) doc["node_id"] = String("node") + a.node_id;
+  else           doc["node_id"] = nullptr;
+  doc["kind"]     = a.kind;
+  doc["severity"] = a.severity;
+  doc["title"]    = a.title;
+  doc["detail"]   = a.detail;
+  if (a.raisedUnix) putTime(doc, "created_at", a.raisedUnix);  // a late send keeps its real time
+  String body;
+  serializeJson(doc, body);
+  return body;
+}
+
+// Sends the oldest queued alert. It leaves the queue only once the cloud has it (or
+// rejected it for good), so a cloud outage just delays it. Same outcomes as readings.
+static void sendOneAlert() {
+  Alert a;
+  if (WiFi.status() != WL_CONNECTED || cloudBackingOff()) return;
+  if (xQueuePeek(alertQueue, &a, 0) != pdTRUE) return;
+  String err;
+  int code = insertRow("/rest/v1/alerts", buildAlert(a), &err);
+  Outcome o = classify(code);
+  if (o == Outcome::RETRY) {
+    xEventGroupClearBits(events, ST_CLOUD_OK);
+    cloudRetryAtMs = millis() + CLOUD_RETRY_MS;
+    Serial.printf("alert \"%s\" -> %s, will retry\n", a.title, err.c_str());
+    return;
+  }
+  xEventGroupSetBits(events, ST_CLOUD_OK);
+  xQueueReceive(alertQueue, &a, 0);
+  if (code == 201) Serial.printf("alert \"%s\" -> sent (Discord via Supabase)\n", a.title);
+  else             Serial.printf("alert \"%s\" -> %s, rejected, dropped\n", a.title, err.c_str());
 }
 
 // ---------------------------------------------------------------- AI verdict (meal check)
@@ -417,6 +476,7 @@ void networkTask(void*) {
       xEventGroupClearBits(events, REQ_AI_FETCH);
       fetchAiVerdict();
     }
+    sendOneAlert();  // rare and important: one per pass, ahead of the readings
     // Live rows first. While the outbox has rows to send, only peek at the queue
     // (short wait) so the backlog drains quickly; otherwise sleep up to a second.
     TickType_t wait = (outboxCount() && !cloudBackingOff() && WiFi.status() == WL_CONNECTED)

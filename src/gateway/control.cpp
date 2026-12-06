@@ -1,5 +1,8 @@
-// Control task: the only code allowed to start a meal or move the servo. It sleeps on the event group and wakes the moment a command bit is set, from the
-// stop button's ISR (E2), the OTA code (E6), the meal schedule or the serial console.
+// Control task: the only code allowed to start a meal or move the servo. It sleeps on the
+// event group and wakes the moment a command bit is set (stop button ISR (E2), serial
+// console, later OTA (E6)), and at least once a second to run the meal schedule.
+// Every skipped, missed, served or interrupted meal and every stop sends a caretaker
+// alert (raiseAlert -> public.alerts -> Discord).
 #include "gateway.h"
 #include "pins.h"
 
@@ -30,10 +33,10 @@ void stopButtonSetup() {
 //
 // PLACEHOLDERS: one portion = go to SERVO_DUMP_DEG, hold, come back to SERVO_REST_DEG.
 // Measure the real values on the feeder with test_servo (see docs/WIRING.md checklist).
-constexpr int      SERVO_REST_DEG  = 0;    // PLACEHOLDER: hopper closed
-constexpr int      SERVO_DUMP_DEG  = 90;   // PLACEHOLDER: hopper open, one portion falls
-constexpr uint32_t SERVO_HOLD_MS   = 800;  // PLACEHOLDER: time held open
-constexpr uint32_t SERVO_RETURN_MS = 600;  // PLACEHOLDER: time to get back before signal off
+constexpr int      SERVO_REST_DEG  = 180;  // hopper closed (rest position)
+constexpr int      SERVO_DUMP_DEG  = 90;   // hopper open, one portion falls
+constexpr uint32_t SERVO_HOLD_MS   = 1000;  // time held open (includes the ~0.25 s trip out)
+constexpr uint32_t SERVO_RETURN_MS = 600;  // a 90 deg trip back takes ~0.25 s; signal stays on until then
 
 constexpr uint32_t SERVO_HZ        = 50;                    // one pulse every 20 ms
 constexpr uint32_t SERVO_PERIOD_US = 1000000 / SERVO_HZ;
@@ -90,24 +93,50 @@ static bool feedOnePortion() {
 
 // Spec: a skipped or interrupted meal pauses auto-feeding until a human re-enables it.
 // Saved in NVS too, so a reboot can't quietly turn feeding back on.
+// The caller sends the caretaker alert: it knows what happened.
 static void pauseFeeding(const char* why) {
   xEventGroupSetBits(events, ST_FEED_PAUSED);
   savePaused(true, why);
   Serial.printf("control: feeding paused (%s) until a caretaker re-enables it\n", why);
-  // TODO Discord: notify the caretaker here (alerts table, see CLAUDE.md / memory plan).
 }
 
-// One scheduled meal: checks -> record in NVS -> exactly one portion -> record the end.
-// Any failed check skips the meal and pauses. It is never retried or made up later.
-static void runMeal() {
-  EventBits_t state = xEventGroupGetBits(events);
-  if (state & ST_MAINTENANCE) { mealRecordSkipped("maintenance mode"); return; }
-  if (state & ST_FEED_PAUSED) { mealRecordSkipped("feeding is paused"); return; }
+// Set when STOP cut a servo portion short, so the stop alert can say "inspect the feeder".
+static bool portionCut = false;
 
-  if (!mealChecksPass()) {
-    if (xEventGroupGetBits(events) & CMD_STOP) return;  // the loop's stop handling pauses
-    mealRecordSkipped("a meal check failed");
+// "Meal #12 skipped" + "scheduled 08:00 · <detail>" for the feed node's alert.
+static void mealAlert(const char* kind, const char* severity, uint32_t id, const char* what,
+                      const char* source, const char* detail) {
+  char title[72];
+  snprintf(title, sizeof(title), "Meal #%lu %s", (unsigned long)id, what);
+  raiseAlert(FEED_NODE_ID, kind, severity, title, "%s meal · %s", source, detail);
+}
+
+// One meal: checks -> record in NVS -> exactly one portion -> record the end.
+// Any failed check skips the meal and pauses. It is never retried or made up later.
+// `source`: "scheduled 08:00" or "console", for the log and the alert.
+static void runMeal(const char* source) {
+  Serial.printf("control: %s meal\n", source);
+  EventBits_t state = xEventGroupGetBits(events);
+  if (state & ST_MAINTENANCE) {
+    uint32_t id = mealRecordSkipped("maintenance mode");
+    mealAlert("meal_skipped", "warn", id, "skipped", source, "maintenance mode (firmware update): feeding is halted");
+    return;
+  }
+  if (state & ST_FEED_PAUSED) {
+    uint32_t id = mealRecordSkipped("feeding is paused");
+    char why[64], d[120];
+    loadPaused(why, sizeof(why));
+    snprintf(d, sizeof(d), "feeding is paused (%s): a caretaker must check and re-enable it", why);
+    mealAlert("meal_skipped", "warn", id, "skipped", source, d);
+    return;
+  }
+
+  char failed[200];
+  if (!mealChecksPass(failed, sizeof(failed))) {
+    if (xEventGroupGetBits(events) & CMD_STOP) return;  // the loop's stop handling pauses + alerts
+    uint32_t id = mealRecordSkipped("a meal check failed");
     pauseFeeding("meal skipped: a check failed");
+    mealAlert("meal_skipped", "critical", id, "skipped, auto-feeding paused", source, failed);
     return;
   }
   // The AI check can take seconds: re-check what may have changed meanwhile.
@@ -120,18 +149,51 @@ static void runMeal() {
   uint32_t id = mealRecordStart();  // BEFORE the servo moves
   if (!id) {
     pauseFeeding("could not write the meal record to NVS");
+    raiseAlert(FEED_NODE_ID, "meal_error", "critical", "Meal not served: flash write failed",
+               "%s meal · the meal record could not be saved before feeding, so the servo did not move. "
+               "Auto-feeding paused: inspect the gateway", source);
     return;
   }
   bool finished = feedOnePortion();
   mealRecordEnd(id, finished);
-  // Interrupted: the loop's stop handling pauses feeding (STOP is the only thing that cuts it).
+  if (finished) {
+    // A record proves only that the servo was commanded (no load cell).
+    mealAlert("meal_done", "info", id, "served", source,
+              "servo moved one portion (commanded only: not weighed, not proof that the fish ate)");
+  } else {
+    portionCut = true;  // the loop's stop handling pauses and sends one alert for both
+  }
 }
 
-// Console "check": the same checks a meal runs, but never feeds, skips or pauses.
+// Console "check": the same checks a meal runs, but never feeds, skips, pauses or alerts.
 // For testing the AI link and the profile without touching the servo.
 static void runCheckOnly() {
   Serial.println("control: dry run (no feeding)");
-  mealChecksPass();
+  char failed[200];
+  mealChecksPass(failed, sizeof(failed));
+}
+
+// Called every time control wakes (at least once a second): starts a meal at its time,
+// or reports one the gateway could not run in time. Each meal time is handled once.
+static void checkSchedule() {
+  uint32_t now = unixNow();
+  if (!now) return;  // no clock yet: nothing is due
+  uint32_t slot;
+  char label[6];
+  SlotDue due = scheduleCheck(now, &slot, label, sizeof(label));
+  if (due == SlotDue::NONE) return;
+  scheduleHandled(slot);  // FIRST: a reboot during the meal must not run it a second time
+  char source[24];
+  snprintf(source, sizeof(source), "scheduled %s", label);
+  if (due == SlotDue::DUE) {
+    runMeal(source);
+  } else {
+    uint32_t id = mealRecordSkipped("missed its time");
+    char d[120];
+    snprintf(d, sizeof(d), "the gateway was off or had no clock at %s (%lu min late); it is not made up later",
+             label, (unsigned long)((now - slot) / 60));
+    mealAlert("meal_missed", "warn", id, "missed", source, d);
+  }
 }
 
 // Console "feed": one portion by hand, to tune the PLACEHOLDER angles and times.
@@ -142,37 +204,84 @@ static void runTestPortion() {
     return;
   }
   Serial.println("control: TEST portion (manual, no meal checks, not a meal)");
-  feedOnePortion();  // if STOP cut it short, the loop's stop handling pauses feeding next
+  if (!feedOnePortion()) portionCut = true;  // the loop's stop handling pauses feeding next
+}
+
+// STOP (BOOT button or console): servo off, feeding paused, one alert. Button bounce
+// can set CMD_STOP again a moment later: that repeat pauses again but doesn't re-alert.
+constexpr uint32_t STOP_ALERT_GAP_MS = 3000;
+
+static void handleStop() {
+  static uint32_t lastAlertMs = 0;
+  static bool     alerted     = false;
+  stopServo();
+  pauseFeeding("stop requested");
+  if (alerted && millis() - lastAlertMs < STOP_ALERT_GAP_MS && !portionCut) return;
+  alerted     = true;
+  lastAlertMs = millis();
+  if (portionCut) {
+    raiseAlert(FEED_NODE_ID, "stop", "critical", "STOP during feeding: inspect the feeder",
+               "the servo was stopped part-way through a portion. Auto-feeding paused; "
+               "check the hopper, then re-enable feeding");
+  } else {
+    raiseAlert(0, "stop", "warn", "Stop pressed: auto-feeding paused",
+               "manual stop (BOOT button or console). A caretaker must re-enable feeding");
+  }
+  portionCut = false;
 }
 
 void controlTask(void*) {
   // After a reboot: a meal cut off mid-portion, or a pause nobody lifted, stays in force.
-  mealBootCheck();
+  uint32_t cut = mealBootCheck();
+  scheduleLoad();
   char why[64];
   if (loadPaused(why, sizeof(why))) {
     xEventGroupSetBits(events, ST_FEED_PAUSED);
     Serial.printf("control: feeding still paused from before the reboot (%s): \"resume\" to re-enable\n", why);
+    if (cut) {
+      char title[72];
+      snprintf(title, sizeof(title), "Meal #%lu cut off by a power loss", (unsigned long)cut);
+      raiseAlert(FEED_NODE_ID, "meal_interrupted", "critical", title,
+                 "the gateway restarted while the servo was moving. Auto-feeding paused; inspect the feeder");
+    } else {
+      raiseAlert(0, "gateway_restart", "info", "Gateway restarted, feeding still paused",
+                 "paused before the restart: %s", why);
+    }
   }
   Serial.printf("control: ready, fish profile %s\n", currentFish().name);
+  schedulePrint();
   for (;;) {
-    // Wait for ANY command bit (pdFALSE = any, not all). Wake at least once a second:
-    // the meal schedule, servo timeout and AI result age will be checked here later.
+    // Wait for ANY command bit (pdFALSE = any, not all). Wake at least once a second
+    // anyway, to see whether a scheduled meal is due.
     EventBits_t got = xEventGroupWaitBits(events, CMD_MASK, pdFALSE, pdFALSE,
                                           pdMS_TO_TICKS(1000)) & CMD_MASK;
     if (got) xEventGroupClearBits(events, got);  // handled below, exactly once
 
     if (got & CMD_STOP) {  // safety first: handled before anything else
-      stopServo();
-      pauseFeeding("stop requested");
+      handleStop();
       got &= ~(CMD_MEAL | CMD_TEST_FEED);  // a stop cancels anything asked in the same moment
     }
     if (got & CMD_RESUME) {
-      xEventGroupClearBits(events, ST_FEED_PAUSED);
-      savePaused(false, "");
-      Serial.println("control: auto-feeding re-enabled by caretaker");
+      if (xEventGroupGetBits(events) & ST_FEED_PAUSED) {
+        xEventGroupClearBits(events, ST_FEED_PAUSED);
+        savePaused(false, "");
+        Serial.println("control: auto-feeding re-enabled by caretaker");
+        raiseAlert(0, "resume", "info", "Auto-feeding re-enabled",
+                   "a caretaker re-enabled feeding after checking the tank");
+      } else {
+        Serial.println("control: feeding was not paused");
+      }
+    }
+    if (got & CMD_SCHED) {
+      char text[SCHED_TEXT_LEN] = "";
+      xQueueReceive(schedBox, text, 0);
+      text[SCHED_TEXT_LEN - 1] = '\0';
+      scheduleCommand(text);
     }
     if (got & CMD_CHECK) runCheckOnly();
-    if (got & CMD_MEAL) runMeal();
+    if (got & CMD_MEAL) runMeal("console");
     if (got & CMD_TEST_FEED) runTestPortion();
+    // After the commands: a STOP in the same moment has already paused feeding.
+    if (!(xEventGroupGetBits(events) & CMD_STOP)) checkSchedule();
   }
 }

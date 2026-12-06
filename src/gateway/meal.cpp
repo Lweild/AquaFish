@@ -19,9 +19,9 @@
 
 // ---------------------------------------------------------------- Fish profiles
 // Same ranges as the dashboard (dashboard/js/state.js, P). Change both together.
+// Betta only (guppy dropped to save time). A guppy index left in NVS falls back to betta.
 static const FishProfile FISH[] = {
   {"betta", "Betta", 24.0f, 30.0f, 6.0f, 7.5f},
-  {"guppy", "Guppy", 22.0f, 28.0f, 6.8f, 7.8f},
 };
 constexpr uint8_t FISH_COUNT = sizeof(FISH) / sizeof(FISH[0]);
 
@@ -72,8 +72,16 @@ constexpr int32_t  AI_MAX_AGE_S      = 120;    // gateway rule in CLAUDE.md / ai
 constexpr int32_t  AI_CLOCK_SLACK_S  = 30;     // created_at may look a little in the future
 constexpr uint32_t AI_FETCH_WAIT_MS  = 25000;  // network may be inside a 10 s HTTP timeout
 
+// While mealChecksPass() runs: where failed checks are collected for the caretaker alert.
+static char*  failOut = nullptr;
+static size_t failLen = 0;
+
 static bool report(const char* name, bool ok, const char* detail) {
   Serial.printf("  [%s] %-12s %s\n", ok ? " OK " : "FAIL", name, detail);
+  if (!ok && failOut) {
+    size_t used = strlen(failOut);
+    if (used < failLen) snprintf(failOut + used, failLen - used, "%s%s: %s", used ? "; " : "", name, detail);
+  }
   return ok;
 }
 
@@ -129,7 +137,17 @@ static bool checkAi(const AiVerdict& v) {
 }
 
 // ---------------------------------------------------------------- All checks
-bool mealChecksPass() {
+static bool runAllChecks();
+bool mealChecksPass(char* failed, size_t n) {
+  if (n) failed[0] = '\0';
+  failOut = failed;
+  failLen = n;
+  bool all = runAllChecks();
+  failOut = nullptr;
+  return all;
+}
+
+static bool runAllChecks() {
   const FishProfile& f = currentFish();
   Serial.printf("meal checks for node%u, profile %s:\n", FEED_NODE_ID, f.name);
   bool all = true;
@@ -161,6 +179,7 @@ bool mealChecksPass() {
   AiVerdict v;
   if (!fetchAiVerdict(v)) {
     Serial.println("  stop pressed during the AI check: meal abandoned");
+    report("AI", false, "not checked: stop pressed");
     return false;
   }
   all &= checkAi(v);
@@ -204,25 +223,27 @@ void mealRecordEnd(uint32_t id, bool finished) {
                 finished ? "servo portion commanded and finished" : "INTERRUPTED part-way");
 }
 
-void mealRecordSkipped(const char* why) {
+uint32_t mealRecordSkipped(const char* why) {
   uint32_t id = lastMealId() + 1;
   writeState(id, M_SKIPPED);
   Serial.printf("meal #%lu: SKIPPED (%s)\n", (unsigned long)id, why);
+  return id;
 }
 
-void mealBootCheck() {
+uint32_t mealBootCheck() {
   Preferences p;
   p.begin(NVS_NS, true);
   uint8_t s = p.getUChar("state", M_NONE);
   uint32_t id = p.getUInt("meal_id", 0);
   p.end();
-  if (s != M_FEEDING) return;
+  if (s != M_FEEDING) return 0;
   // Power was lost while the servo was commanded: the hopper may be half-open. Never
   // finish or repeat it; mark it interrupted and wait for a person.
   writeState(id, M_INTERRUPTED);
   savePaused(true, "power lost during a meal, inspect the feeder");
   Serial.printf("control: meal #%lu was cut off by a reboot: inspect the feeder, then \"resume\"\n",
                 (unsigned long)id);
+  return id;
 }
 
 // ---------------------------------------------------------------- Pause (NVS)

@@ -31,9 +31,9 @@ constexpr UBaseType_t PRIO_NETWORK = 1;  // may block for seconds; shares slices
 
 // Stack sizes in bytes (ESP-IDF counts bytes, not words). The console's "tasks" command
 // prints how much each one never used: shrink or grow these from real numbers.
-constexpr uint32_t STACK_CONTROL = 6144;  // meal checks: NVS + float printf
+constexpr uint32_t STACK_CONTROL = 6144;  // meal checks: NVS + float printf + alert text
 constexpr uint32_t STACK_INGEST  = 4096;
-constexpr uint32_t STACK_SENSING = 3072;
+constexpr uint32_t STACK_SENSING = 4096;  // raiseAlert() builds a ~300 B Alert on the stack
 constexpr uint32_t STACK_NETWORK = 8192;  // TLS handshake + JSON + Strings
 
 void controlTask(void*);  // control.cpp: feeding decisions, servo, stop / maintenance
@@ -90,23 +90,45 @@ struct AiVerdict {
   char     error[48]   = "";     // why fetched is false
 };
 
+// One row for public.alerts (supabase/alerts.sql). A database trigger posts every new row
+// to Discord, so the webhook URL never lives on the board.
+struct Alert {
+  uint8_t  node_id;        // 0 = about the gateway / the whole tank (uploaded as NULL)
+  char     kind[20];       // meal_skipped, meal_missed, meal_done, stop, water_level, ...
+  char     severity[9];    // "info" / "warn" / "critical" (the table's check constraint)
+  char     title[72];
+  char     detail[200];
+  uint32_t raisedUnix;     // UTC seconds when raised, 0 = no clock yet (database now() is used)
+};
+
 constexpr UBaseType_t RX_QUEUE_LEN     = 16;
 constexpr UBaseType_t UPLOAD_QUEUE_LEN = 16;
+constexpr UBaseType_t ALERT_QUEUE_LEN  = 8;
 
 extern QueueHandle_t rxQueue;      // ESP-NOW callback -> ingest   (RxItem)
 extern QueueHandle_t uploadQueue;  // ingest -> network            (Reading)
 extern QueueHandle_t gwBox;        // sensing -> anyone: length-1 mailbox (GatewaySensors)
 extern QueueHandle_t nodeBox;      // ingest -> control: length-1 mailbox (NodeLatest)
 extern QueueHandle_t aiBox;        // network -> control: length-1 mailbox (AiVerdict)
+extern QueueHandle_t alertQueue;   // any task -> network          (Alert)
+extern QueueHandle_t schedBox;     // console -> control: length-1 mailbox (char[SCHED_TEXT_LEN])
+
+// Queues an alert for the caretaker (Discord via public.alerts). Any task may call it, never
+// an ISR. Never blocks: if the queue is full the alert is printed and dropped. `fmt` is the
+// detail text (printf style). network.cpp sends it; if the cloud is down it is retried
+// from RAM only (alerts are not put in the flash outbox, so a reboot loses them).
+void raiseAlert(uint8_t nodeId, const char* kind, const char* severity, const char* title,
+                const char* fmt, ...) __attribute__((format(printf, 5, 6)));
 
 // ---------------------------------------------------------------- Event group
 // Commands: set by whoever asks, cleared by control once it has handled them.
 constexpr EventBits_t CMD_STOP   = BIT0;  // stop button ISR (E2), console "stop"
-constexpr EventBits_t CMD_MEAL   = BIT1;  // meal time (schedule later), console "meal"
+constexpr EventBits_t CMD_MEAL   = BIT1;  // console "meal": one meal now (the schedule runs inside control)
 constexpr EventBits_t CMD_RESUME = BIT2;  // caretaker re-enables auto-feeding, console "resume"
 constexpr EventBits_t CMD_TEST_FEED = BIT3;  // console "feed": one portion by hand, to tune the servo
 constexpr EventBits_t CMD_CHECK  = BIT4;  // console "check": run the meal checks, never feed
-constexpr EventBits_t CMD_MASK   = CMD_STOP | CMD_MEAL | CMD_RESUME | CMD_TEST_FEED | CMD_CHECK;
+constexpr EventBits_t CMD_SCHED  = BIT6;  // console "sched ...": new text waits in schedBox
+constexpr EventBits_t CMD_MASK   = CMD_STOP | CMD_MEAL | CMD_RESUME | CMD_TEST_FEED | CMD_CHECK | CMD_SCHED;
 
 // Request / reply between control and network (not commands, so not in CMD_MASK).
 constexpr EventBits_t REQ_AI_FETCH   = BIT5;   // control: "fetch the newest AI verdict"
@@ -137,11 +159,27 @@ const FishProfile& currentFish();
 bool selectFish(const char* key);  // saved in NVS; false = unknown name
 void printFishList();
 
-bool mealChecksPass();             // runs and prints every check; true = all passed
+// Runs and prints every check; true = all passed. The failed ones, with their details,
+// are written to `failed` ("pH: 8.10, OUT of range 6.0-7.5; AI: ...") for the alert.
+bool mealChecksPass(char* failed, size_t n);
 uint32_t mealRecordStart();        // meal_id + "feeding" to NVS BEFORE the servo; 0 = NVS failed
 void mealRecordEnd(uint32_t id, bool finished);  // "done" or "interrupted"
-void mealRecordSkipped(const char* why);
-void mealBootCheck();              // after a reboot: was a meal cut off mid-portion?
+uint32_t mealRecordSkipped(const char* why);     // returns the skipped meal's id
+uint32_t mealBootCheck();          // after a reboot: id of a meal cut off mid-portion, else 0
+
+// Meal schedule (schedule.cpp). Only controlTask calls these. Times are local (Thailand)
+// wall-clock times, judged on the NTP clock, so nothing runs until the clock has synced.
+constexpr size_t SCHED_TEXT_LEN = 48;           // console text passed through schedBox
+constexpr int32_t LOCAL_UTC_OFFSET_S = 7 * 3600; // Asia/Bangkok, no daylight saving
+enum class SlotDue : uint8_t { NONE, DUE, MISSED };
+void scheduleLoad();                        // at boot, from NVS
+void scheduleCommand(const char* text);     // "" = print, "08:00 18:00" = set, "off" = clear
+// Newest meal time that has not been handled yet: DUE if it is at most SCHED_GRACE_S old,
+// MISSED if older (the gateway was off, or had no clock). *slotUnix = that meal time (UTC),
+// *label = "08:00". The caller must call scheduleHandled() for it either way.
+SlotDue scheduleCheck(uint32_t nowUnix, uint32_t* slotUnix, char* label, size_t n);
+void scheduleHandled(uint32_t slotUnix);    // saved in NVS: never run or report it twice
+void schedulePrint();
 void savePaused(bool paused, const char* why);   // the pause survives a reboot
 bool loadPaused(char* why, size_t n);
 

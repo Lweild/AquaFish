@@ -13,7 +13,9 @@
 // Sensing reads turbidity + the water level strip and prints them (console "watch").
 // E4: nodes get an ACK per packet, duplicates are dropped (ingest.cpp), and rows the cloud
 // can't take wait in internal flash (buffer.cpp) until it is back.
-// Not yet: meal schedule (console "meal" stands in), Discord notifications, OTA (E6).
+// Meals run on a schedule kept in NVS (console "sched 08:00 18:00", schedule.cpp); "meal"
+// runs one now. Skipped / missed / served meals, stops and water-level changes become
+// caretaker alerts: public.alerts -> database trigger -> Discord (supabase/alerts.sql).
 #include "gateway.h"
 #include <WiFi.h>
 #include <Preferences.h>
@@ -24,6 +26,8 @@ QueueHandle_t      uploadQueue = nullptr;
 QueueHandle_t      gwBox       = nullptr;
 QueueHandle_t      nodeBox     = nullptr;
 QueueHandle_t      aiBox       = nullptr;
+QueueHandle_t      alertQueue  = nullptr;
+QueueHandle_t      schedBox    = nullptr;
 EventGroupHandle_t events      = nullptr;
 TaskHandle_t       hControl = nullptr, hIngest = nullptr, hSensing = nullptr, hNetwork = nullptr;
 uint32_t           gatewayBootId = 0;
@@ -75,13 +79,13 @@ static void printTaskReport() {
 }
 
 static void printHelp() {
-  Serial.println("console: tasks | stop | meal | check | resume | feed | fish [name] | watch | maint | help");
+  Serial.println("console: tasks | stop | meal | check | resume | feed | fish [name] | sched [HH:MM ...|off] | watch | maint | help");
 }
 
 static void handleCommand(const String& cmd) {
   if      (cmd == "tasks")  printTaskReport();
   else if (cmd == "stop")   xEventGroupSetBits(events, CMD_STOP);    // same as the BOOT button
-  else if (cmd == "meal")   xEventGroupSetBits(events, CMD_MEAL);    // stands in for the schedule
+  else if (cmd == "meal")   xEventGroupSetBits(events, CMD_MEAL);    // one meal now (with all checks)
   else if (cmd == "resume") xEventGroupSetBits(events, CMD_RESUME);
   else if (cmd == "feed")   xEventGroupSetBits(events, CMD_TEST_FEED); // one portion, no checks
   else if (cmd == "check")  xEventGroupSetBits(events, CMD_CHECK);   // meal checks, never feeds
@@ -92,6 +96,15 @@ static void handleCommand(const String& cmd) {
     if (selectFish(name.c_str())) Serial.printf("console: fish profile now %s\n", currentFish().name);
     else                          printFishList();
   }
+  else if (cmd == "sched" || cmd.startsWith("sched ")) {
+    // Control owns the schedule: hand it the text, it parses, saves and prints.
+    char text[SCHED_TEXT_LEN] = "";
+    String args = cmd.substring(5);
+    args.trim();
+    snprintf(text, sizeof(text), "%s", args.c_str());
+    xQueueOverwrite(schedBox, text);
+    xEventGroupSetBits(events, CMD_SCHED);
+  }
   else if (cmd == "watch") {
     watchSensors = !watchSensors;
     Serial.printf("console: live sensor print %s\n", watchSensors ? "ON" : "off");
@@ -101,6 +114,9 @@ static void handleCommand(const String& cmd) {
     if (on) xEventGroupSetBits(events, ST_MAINTENANCE);
     else    xEventGroupClearBits(events, ST_MAINTENANCE);
     Serial.printf("console: maintenance mode %s\n", on ? "ON (feeding halted)" : "off");
+    raiseAlert(0, "maintenance", "info", on ? "Maintenance mode ON: feeding halted" : "Maintenance mode off",
+               "%s", on ? "scheduled meals are skipped until maintenance ends"
+                        : "scheduled meals run again (if feeding is not paused)");
   }
   else printHelp();
 }
@@ -117,8 +133,11 @@ void setup() {
   gwBox       = xQueueCreate(1, sizeof(GatewaySensors));
   nodeBox     = xQueueCreate(1, sizeof(NodeLatest));
   aiBox       = xQueueCreate(1, sizeof(AiVerdict));
+  alertQueue  = xQueueCreate(ALERT_QUEUE_LEN, sizeof(Alert));
+  schedBox    = xQueueCreate(1, SCHED_TEXT_LEN);
   events      = xEventGroupCreate();
-  if (!rxQueue || !uploadQueue || !gwBox || !nodeBox || !aiBox || !events) {
+  if (!rxQueue || !uploadQueue || !gwBox || !nodeBox || !aiBox ||
+      !alertQueue || !schedBox || !events) {
     Serial.println("[gateway] out of memory creating queues, halted");
     for (;;) vTaskDelay(portMAX_DELAY);
   }
@@ -157,7 +176,7 @@ void loop() {
       line.trim();
       if (line.length()) handleCommand(line);
       line = "";
-    } else if (line.length() < 32) {
+    } else if (line.length() < 48) {  // "sched 07:00 12:00 17:00 21:00" fits
       line += c;
     }
   }
