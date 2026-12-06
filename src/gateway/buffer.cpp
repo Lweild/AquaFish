@@ -1,6 +1,7 @@
 // Outbox (E4 store-and-forward): readings the cloud could not take are appended to a file
-// in the ESP32's internal flash (LittleFS, on the default partition table's ~1.4 MB data
-// partition), and re-sent oldest first when the cloud is back. It survives a reboot.
+// in the ESP32's internal flash (LittleFS, on min_spiffs.csv's 128 KB data partition: the app
+// slots were enlarged for the on-board AI + OTA), and re-sent oldest first when the cloud is
+// back. It survives a reboot.
 //
 //   /outbox.bin  fixed-size records, appended at the end, never rewritten
 //   /outbox.pos  byte offset of the oldest record not yet sent
@@ -20,8 +21,10 @@ static const char* POS_PATH  = "/outbox.pos";
 // Bump when Reading or this record changes: a file written by older firmware is then
 // discarded instead of being read back as garbage.
 constexpr uint8_t  OUTBOX_FORMAT    = 1;
-// About 20,000 rows: over a day with one node every 5 s. Leaves the rest of the partition free.
-constexpr uint32_t OUTBOX_MAX_BYTES = 768 * 1024;
+// 96 KB of the 128 KB partition (LittleFS needs the rest for its own blocks): ~2,000 rows,
+// about 3 hours of cloud outage with one node every 5 s. Was 768 KB (~a day) on the default
+// partition table, before the app slots were enlarged for the on-board AI.
+constexpr uint32_t OUTBOX_MAX_BYTES = 96 * 1024;
 
 struct OutboxRecord {
   uint8_t  format;   // = OUTBOX_FORMAT

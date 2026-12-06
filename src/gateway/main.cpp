@@ -16,6 +16,9 @@
 // Meals run on a schedule kept in NVS (console "sched 08:00 18:00", schedule.cpp); "meal"
 // runs one now. Skipped / missed / served meals, stops and water-level changes become
 // caretaker alerts: public.alerts -> database trigger -> Discord (supabase/alerts.sql).
+// E7: the AI runs on this board (ai.cpp + ai_core.h + generated ai_model.h): every finished
+// minute of node data is scored here. Console "ai" shows it; "ai laptop" falls back to the
+// laptop model (ai/predict.py) for the meal check, "ai edge" switches back.
 #include "gateway.h"
 #include <WiFi.h>
 #include <Preferences.h>
@@ -26,6 +29,8 @@ QueueHandle_t      uploadQueue = nullptr;
 QueueHandle_t      gwBox       = nullptr;
 QueueHandle_t      nodeBox     = nullptr;
 QueueHandle_t      aiBox       = nullptr;
+QueueHandle_t      edgeAiBox   = nullptr;
+QueueHandle_t      aiQueue     = nullptr;
 QueueHandle_t      alertQueue  = nullptr;
 QueueHandle_t      schedBox    = nullptr;
 EventGroupHandle_t events      = nullptr;
@@ -70,7 +75,8 @@ static void printTaskReport() {
   uint32_t now = unixNow();
   Serial.printf("outbox: %lu rows waiting in flash | clock: %s\n", (unsigned long)outboxCount(),
                 now ? "NTP synced" : "not synced yet");
-  Serial.printf("fish profile: %s\n", currentFish().name);
+  Serial.printf("fish profile: %s | AI for meals: %s\n", currentFish().name,
+                aiUseEdge() ? "on-board (E7)" : "laptop (backup)");
   EventBits_t b = xEventGroupGetBits(events);
   Serial.printf("state: wifi %s, cloud %s, maintenance %s, feeding %s, servo %s\n",
                 (b & ST_WIFI_UP) ? "up" : "down", (b & ST_CLOUD_OK) ? "ok" : "failing/unknown",
@@ -79,7 +85,7 @@ static void printTaskReport() {
 }
 
 static void printHelp() {
-  Serial.println("console: tasks | stop | meal | check | resume | feed | fish [name] | sched [HH:MM ...|off] | watch | maint | help");
+  Serial.println("console: tasks | stop | meal | check | resume | feed | fish [name] | sched [HH:MM ...|off] | ai [edge|laptop] | watch | maint | help");
 }
 
 static void handleCommand(const String& cmd) {
@@ -105,6 +111,9 @@ static void handleCommand(const String& cmd) {
     xQueueOverwrite(schedBox, text);
     xEventGroupSetBits(events, CMD_SCHED);
   }
+  else if (cmd == "ai")        aiPrintStatus();
+  else if (cmd == "ai edge")   aiSetSource(true);    // meal check uses the on-board model (E7)
+  else if (cmd == "ai laptop") aiSetSource(false);   // backup: ai/predict.py rows in ai_results
   else if (cmd == "watch") {
     watchSensors = !watchSensors;
     Serial.printf("console: live sensor print %s\n", watchSensors ? "ON" : "off");
@@ -133,10 +142,12 @@ void setup() {
   gwBox       = xQueueCreate(1, sizeof(GatewaySensors));
   nodeBox     = xQueueCreate(1, sizeof(NodeLatest));
   aiBox       = xQueueCreate(1, sizeof(AiVerdict));
+  edgeAiBox   = xQueueCreate(1, sizeof(EdgeAiResult));
+  aiQueue     = xQueueCreate(AI_QUEUE_LEN, sizeof(EdgeAiResult));
   alertQueue  = xQueueCreate(ALERT_QUEUE_LEN, sizeof(Alert));
   schedBox    = xQueueCreate(1, SCHED_TEXT_LEN);
   events      = xEventGroupCreate();
-  if (!rxQueue || !uploadQueue || !gwBox || !nodeBox || !aiBox ||
+  if (!rxQueue || !uploadQueue || !gwBox || !nodeBox || !aiBox || !edgeAiBox || !aiQueue ||
       !alertQueue || !schedBox || !events) {
     Serial.println("[gateway] out of memory creating queues, halted");
     for (;;) vTaskDelay(portMAX_DELAY);
@@ -157,6 +168,7 @@ void setup() {
                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
   networkSetup();
+  aiSetup();  // before ingest starts feeding it: NVS source + self-test against scikit-learn
   if (!startEspNow()) Serial.println("link: ESP-NOW init failed");
 
   startTask(controlTask, "control", STACK_CONTROL, PRIO_CONTROL, &hControl);

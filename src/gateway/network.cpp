@@ -1,8 +1,9 @@
 // Network task: the ONLY code that touches WiFi, the TLS socket and the Supabase session.
 // It takes Readings from uploadQueue and inserts one row each into public.readings.
 // Rows it can't deliver go to the flash outbox (buffer.cpp) and are re-sent later (E4).
-// On control's REQ_AI_FETCH it also reads the newest ai_results row for a meal check,
-// and it sends queued caretaker alerts to public.alerts (Discord).
+// On control's REQ_AI_FETCH it also reads the newest laptop ai_results row for a meal check
+// (backup AI), uploads the on-board AI's verdicts to ai_results, and sends queued
+// caretaker alerts to public.alerts (Discord).
 // Everything here may block for seconds (WiFi reconnect, TLS handshake, HTTP timeout).
 // That is fine because this task waits alone: sensing, ingest and control keep running.
 #include "gateway.h"
@@ -433,7 +434,8 @@ static uint32_t parseTimestamp(const char* s) {
   return (uint32_t)(days * 86400L + h * 3600L + mi * 60L + sec - offset);
 }
 
-// Answers control's REQ_AI_FETCH: newest ai_results row for the feed node -> aiBox.
+// Answers control's REQ_AI_FETCH: newest LAPTOP ai_results row for the feed node -> aiBox.
+// The gateway's own on-board rows (model "...-esp32") are skipped: this is the backup path.
 // Judging it (status, age) is control's job; this only reports what the table says.
 static void fetchAiVerdict() {
   AiVerdict v;
@@ -444,9 +446,9 @@ static void fetchAiVerdict() {
   } else if (!ensureSession()) {
     snprintf(v.error, sizeof(v.error), "not logged in to Supabase");
   } else {
-    char path[112];
+    char path[160];
     snprintf(path, sizeof(path), "/rest/v1/ai_results?select=status,created_at&node_id=eq.node%u"
-             "&order=created_at.desc&limit=1", FEED_NODE_ID);
+             "&model=not.like.*-esp32&order=created_at.desc&limit=1", FEED_NODE_ID);
     code = supabaseRequest(path, nullptr, true, nullptr, &resp);
     JsonDocument doc;
     if (code != 200) {
@@ -466,6 +468,30 @@ static void fetchAiVerdict() {
   Serial.printf("ai: fetch %s\n", v.fetched ? (v.status[0] ? v.status : "(no row)") : v.error);
 }
 
+// ---------------------------------------------------------------- On-board AI verdicts
+// One row per node per minute into ai_results, so the dashboard shows the on-board model
+// (model "v3-esp32") and it can be compared with the laptop's rows. A verdict is only
+// useful for ~2 minutes, so a failed send is dropped, never buffered or retried.
+static void sendOneAiResult() {
+  EdgeAiResult v;
+  if (xQueueReceive(aiQueue, &v, 0) != pdTRUE) return;
+  if (WiFi.status() != WL_CONNECTED || cloudBackingOff()) return;
+  JsonDocument doc;
+  doc["node_id"] = String("node") + v.node_id;
+  putTime(doc, "minute", v.minuteUnix);
+  putTime(doc, "created_at", v.madeUnix);
+  doc["status"] = v.status;
+  if (isnan(v.score)) doc["score"] = nullptr;
+  else                doc["score"] = roundf(v.score * 1000) / 1000;
+  doc["thr"]        = roundf(aiThreshold() * 1000) / 1000;
+  doc["data_age_s"] = roundf(v.dataAgeS * 10) / 10;
+  doc["model"]      = aiModelName();
+  String body, err;
+  serializeJson(doc, body);
+  int code = insertRow("/rest/v1/ai_results", body, &err);
+  if (code != 201) Serial.printf("ai: node%u verdict not uploaded: %s\n", v.node_id, err.c_str());
+}
+
 void networkTask(void*) {
   lastWifiTryMs = millis();
   ensureWifi();  // first connect right away, not after WIFI_RETRY_MS
@@ -477,6 +503,7 @@ void networkTask(void*) {
       fetchAiVerdict();
     }
     sendOneAlert();  // rare and important: one per pass, ahead of the readings
+    sendOneAiResult();  // about one per node per minute
     // Live rows first. While the outbox has rows to send, only peek at the queue
     // (short wait) so the backlog drains quickly; otherwise sleep up to a second.
     TickType_t wait = (outboxCount() && !cloudBackingOff() && WiFi.status() == WL_CONNECTED)

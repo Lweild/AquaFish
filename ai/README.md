@@ -1,8 +1,13 @@
 # AI: anomaly detection (Isolation Forest)
 
-Runs on the laptop. Learns what *normal* water data looks like for one node, then scores
-every completed minute and writes `normal` / `anomaly` / `unavailable` to `ai_results`.
-The gateway feeds only when the newest row for that node is `normal` and under 120 s old.
+Trained on the laptop, **runs on the ESP32 gateway** (E7). The model learns what *normal*
+water data looks like for one node; the gateway scores every completed minute itself and
+feeds only when the newest verdict is `normal` and under 120 s old. Each verdict is also
+written to `ai_results` (model `v4-esp32`) for the dashboard.
+
+The laptop scorer (`predict.py`) is kept as a **backup**: on the gateway console, `ai laptop`
+makes the meal check use the laptop's `ai_results` rows instead, `ai edge` switches back, and
+`ai` shows which one is active plus the on-board self-test.
 
 ```powershell
 cd ai
@@ -20,16 +25,27 @@ $env:PYTHONIOENCODING="utf-8"   # the scripts print Thai; the default Windows co
    printed min/max look sane.
    Leave out minutes that were not normal (someone touched a probe) with
    `--exclude "2026-12-04 21:49/2026-12-04 21:52"` (Thai time, END not included, repeatable).
-3. **Train:** `python train.py` → `model.joblib`. Features per minute, for every sensor: 10-min
-   std and distance from the 10-min mean. Temperature and pH also use their value and 10-min mean;
-   TDS and turbidity don't, because their level moves with every water change (trend-only), so a
-   new batch of water looks normal again ~15 min after the change instead of until a retrain.
-   Still collect a few hours on each batch of water: pH and temperature levels are learned. The threshold is the 99th percentile on 30-min blocks spread
-   over the whole run (not the last 30%, which after a night of data is all morning and sets the
-   threshold too high). It prints how many normal minutes it would flag: that is roughly the
-   share of meals skipped on normal water.
-4. **Run live:** create the table once with `ai_results.sql`, set `$env:SUPABASE_KEY` to the
-   secret key (laptop only, never in Git or the dashboard), then `python predict.py`.
+3. **Train:** `python train.py` → `model.joblib` (v4). Features per minute: 10-min std and
+   distance from the 10-min mean for temperature, pH and TDS, plus the value and 10-min mean of
+   temperature. The model does **not** judge the pH level (the fish profile does) and does not
+   see turbidity at all: its reading wanders with the gateway's 5 V supply (moving the gateway to
+   a charger on 6 Dec gave nonstop false anomalies), so the meal check uses a plain rule instead,
+   turbidity below 2.0 V = very cloudy. The AI still catches sudden changes: on the training data
+   a 1-minute pH spike +0.6 was caught 20/24, a pH step -0.5 24/24, a TDS step +30 ppm 24/24; a
+   slow temperature step is weak (5/24) but the fish profile covers the temperature range.
+   The threshold is the 99th percentile on 30-min blocks spread over the whole run (not the last
+   30%, which after a night of data is all morning and sets the threshold too high). It prints
+   how many normal minutes it would flag: roughly the share of meals skipped on normal water.
+4. **Put it on the gateway:** `python export_model.py` writes `../src/gateway/ai_model.h`, then
+   rebuild and flash the gateway (`pio run -e gateway -t upload`). The script refuses to write
+   if the model came from fake data, if `train.py`'s features changed (then `features()` in
+   `src/gateway/ai_core.h` must change too), or if the board-style float32 scoring differs from
+   scikit-learn on any normal minute. At boot the gateway prints a self-test line: 16 stored rows
+   scored on the board vs scikit-learn's own answers, and how many µs one score takes.
+5. **Backup (optional):** create the table once with `ai_results.sql`, set `$env:SUPABASE_KEY`
+   to the secret key (laptop only, never in Git or the dashboard), then `python predict.py`.
+   Its rows and the gateway's rows sit side by side in `ai_results` (compare `model`).
 
-Files: `train.py` holds the shared `per_minute()` / `features()` used by both training and
-live scoring, so the two can never drift apart.
+Files: `train.py` holds the shared `per_minute()` / `features()` used by training and by
+`predict.py`; `src/gateway/ai_core.h` is the same math in C++. It was checked against Python by
+replaying all of `data/raw.csv` (963 scored minutes: 0 different normal/anomaly decisions).

@@ -2,7 +2,8 @@
 // The ESP-NOW receive callback runs inside the WiFi driver's task (core 0). An HTTPS
 // upload there would stall the radio for seconds, so it only checks the size and copies
 // the frame into rxQueue. This task does the rest: duplicate filter, attach the gateway's
-// own turbidity, hand the row to the network task. It never blocks on the network.
+// own turbidity, hand the row to the network task, feed the on-board AI (ai.cpp).
+// It never blocks on the network.
 #include "gateway.h"
 #include <atomic>
 #include <esp_now.h>
@@ -31,8 +32,7 @@ bool startEspNow() {
 // ---------------------------------------------------------------- Duplicate filter (E4)
 // A node re-sends a packet when the gateway's ACK gets lost, so the same packet
 // can arrive more than once. Remember the newest packet seen from each node.
-// node_id is used directly as the index, so valid ids are 0 .. MAX_NODES-1.
-constexpr uint8_t MAX_NODES = 8;
+// node_id is used directly as the index, so valid ids are 0 .. MAX_NODES-1 (gateway.h).
 
 struct NodeState {
   bool     seen     = false;  // false until the first packet from this node
@@ -157,6 +157,10 @@ static void handlePacket(const RxItem& item) {
   if (xQueueSend(uploadQueue, &r, 0) != pdTRUE) { uploadQueueFull++; return; }
   rememberPacket(p);
   sendAck(item);
+  // After the ACK, so the node is never kept waiting. Accepted rows only, so a re-sent
+  // packet is never counted twice. When this reading starts a new minute, the finished
+  // one is scored here (a few ms once a minute, see ai.cpp).
+  aiAddReading(r);
 }
 
 static void reportCounters() {

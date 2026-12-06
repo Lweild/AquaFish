@@ -1,7 +1,9 @@
 // AquaFish GATEWAY: what the FreeRTOS tasks share (E1).
 //
 //   ESP-NOW callback --rxQueue--> ingest --uploadQueue--> network --HTTPS--> Supabase
-//                                   ^
+//                                   ^  |  on-board AI (E7)    ^
+//                                   |  +--aiQueue-------------+  (verdicts -> ai_results)
+//                                   |  +--edgeAiBox--> control (meal check)
 //   sensing --gwBox (mailbox)-------+          control <--events-- console / stop ISR (E2) / OTA (E6)
 //
 // Each task owns its hardware, so nothing needs a lock: only network touches WiFi and
@@ -32,12 +34,12 @@ constexpr UBaseType_t PRIO_NETWORK = 1;  // may block for seconds; shares slices
 // Stack sizes in bytes (ESP-IDF counts bytes, not words). The console's "tasks" command
 // prints how much each one never used: shrink or grow these from real numbers.
 constexpr uint32_t STACK_CONTROL = 6144;  // meal checks: NVS + float printf + alert text
-constexpr uint32_t STACK_INGEST  = 4096;
+constexpr uint32_t STACK_INGEST  = 6144;  // + on-board AI: feature math and its float printf
 constexpr uint32_t STACK_SENSING = 4096;  // raiseAlert() builds a ~300 B Alert on the stack
 constexpr uint32_t STACK_NETWORK = 8192;  // TLS handshake + JSON + Strings
 
 void controlTask(void*);  // control.cpp: feeding decisions, servo, stop / maintenance
-void ingestTask(void*);   // ingest.cpp:  node packets -> duplicate filter -> upload queue
+void ingestTask(void*);   // ingest.cpp:  node packets -> duplicate filter -> upload queue + on-board AI
 void sensingTask(void*);  // sensing.cpp: the gateway's own sensors, once a second
 void networkTask(void*);  // network.cpp: WiFi, Supabase login, one HTTPS insert per row
 
@@ -82,7 +84,40 @@ struct NodeLatest {
   uint32_t     rxMs;  // millis() when it arrived
 };
 
-// Newest row of public.ai_results for FEED_NODE_ID, as the network task fetched it.
+// Valid node_id values are 0 .. MAX_NODES-1 (ingest's duplicate filter and the AI index by it).
+constexpr uint8_t MAX_NODES = 8;
+
+// ---------------------------------------------------------------- AI (ai.cpp)
+// Two sources for the meal check's AI verdict; console "ai edge" / "ai laptop" picks one
+// (saved in NVS, default edge). Both always run, so they can be compared side by side.
+//   edge   (E7) the Isolation Forest runs on this board: ingest feeds every accepted
+//          reading in, and each finished minute is scored right here (ai.cpp, ai_core.h).
+//   laptop (backup) ai/predict.py writes ai_results; network fetches the newest laptop row.
+
+// One on-board verdict: made when a node's minute ends (the first reading of the next one).
+struct EdgeAiResult {
+  uint8_t  node_id;
+  uint32_t minuteUnix;    // start of the scored minute, UTC seconds
+  float    score;         // NAN = not scored (see why)
+  uint8_t  used;          // complete minutes in its 10-minute window
+  float    dataAgeS;      // seconds from the newest complete reading to this verdict
+  char     status[12];    // "normal" / "anomaly" / "unavailable" (as ai/predict.py)
+  char     why[48];       // reason when unavailable
+  uint32_t madeMs;        // millis() when scored: the meal check refuses one older than 120 s
+  uint32_t madeUnix;      // UTC seconds when scored (ai_results.created_at)
+  uint32_t scoreUs;       // how long the minute's features + 200 trees took
+};
+
+void aiSetup();                         // before the tasks: NVS source + boot self-test
+void aiAddReading(const Reading& r);    // ingest only, for every accepted reading
+bool aiUseEdge();                       // true = the meal check uses the on-board verdict
+void aiSetSource(bool edge);            // console "ai edge" / "ai laptop" (saved in NVS)
+void aiPrintStatus();                   // console "ai"
+const char* aiModelName();              // "v3-esp32": ai_results.model for on-board rows
+float aiThreshold();
+
+// Newest row of public.ai_results from the laptop (ai/predict.py) for FEED_NODE_ID,
+// as the network task fetched it. Only used when the AI source is "laptop".
 struct AiVerdict {
   bool     fetched     = false;  // false = request failed (no WiFi, not logged in, HTTP error)
   char     status[12]  = "";     // "normal" / "anomaly" / "unavailable"; "" = no row at all
@@ -104,12 +139,15 @@ struct Alert {
 constexpr UBaseType_t RX_QUEUE_LEN     = 16;
 constexpr UBaseType_t UPLOAD_QUEUE_LEN = 16;
 constexpr UBaseType_t ALERT_QUEUE_LEN  = 8;
+constexpr UBaseType_t AI_QUEUE_LEN     = 8;
 
 extern QueueHandle_t rxQueue;      // ESP-NOW callback -> ingest   (RxItem)
 extern QueueHandle_t uploadQueue;  // ingest -> network            (Reading)
 extern QueueHandle_t gwBox;        // sensing -> anyone: length-1 mailbox (GatewaySensors)
 extern QueueHandle_t nodeBox;      // ingest -> control: length-1 mailbox (NodeLatest)
-extern QueueHandle_t aiBox;        // network -> control: length-1 mailbox (AiVerdict)
+extern QueueHandle_t aiBox;        // network -> control: length-1 mailbox (AiVerdict, laptop)
+extern QueueHandle_t edgeAiBox;    // ingest -> control: length-1 mailbox (EdgeAiResult, feed node)
+extern QueueHandle_t aiQueue;      // ingest -> network: on-board verdicts for ai_results (EdgeAiResult)
 extern QueueHandle_t alertQueue;   // any task -> network          (Alert)
 extern QueueHandle_t schedBox;     // console -> control: length-1 mailbox (char[SCHED_TEXT_LEN])
 

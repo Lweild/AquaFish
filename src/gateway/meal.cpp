@@ -6,9 +6,14 @@
 //   2. temperature    inside the selected fish profile
 //   3. pH             inside the selected fish profile
 //   4. water level    below the danger line under the turbidity sensor
-//   5. AI             newest ai_results row for the node is "normal" and at most 120 s old
+//   4b. turbidity     at least TURBIDITY_MIN_V: lower = very cloudy water (team rule; the
+//                     sensor's output wanders with the gateway's 5 V supply, so the AI no
+//                     longer looks at turbidity at all)
+//   5. AI             newest verdict for the node is "normal" and at most 120 s old: the
+//                     on-board model's (E7, ai.cpp), or with "ai laptop" the newest laptop
+//                     row in ai_results (ai/predict.py), the backup
 // "No value" is never a pass: a missing reading is "insufficient data", which fails.
-// EC (TDS) and turbidity are trend-only, so they are not checked here (the AI sees them).
+// EC (TDS) is trend-only, so it is not checked here (the AI sees its sudden changes).
 //
 // The meal record lives in NVS (internal flash, Preferences). It is written BEFORE the
 // servo moves, so after a power loss the gateway knows a portion may be half-done and
@@ -68,6 +73,7 @@ void printFishList() {
 // ---------------------------------------------------------------- Check helpers
 constexpr uint32_t DATA_MAX_AGE_MS   = 60000;  // as the dashboard's "fresh" rule
 constexpr uint32_t GW_MAX_AGE_MS     = 5000;   // sensing writes every second
+constexpr float    TURBIDITY_MIN_V   = 2.0f;   // below = very cloudy (clear water reads ~2.3-2.6 V)
 constexpr int32_t  AI_MAX_AGE_S      = 120;    // gateway rule in CLAUDE.md / ai/predict.py
 constexpr int32_t  AI_CLOCK_SLACK_S  = 30;     // created_at may look a little in the future
 constexpr uint32_t AI_FETCH_WAIT_MS  = 25000;  // network may be inside a 10 s HTTP timeout
@@ -122,7 +128,7 @@ static bool checkAi(const AiVerdict& v) {
     snprintf(d, sizeof(d), "unavailable: %s", v.error);
     return report("AI", false, d);
   }
-  if (!v.status[0]) return report("AI", false, "unavailable: no ai_results row (is predict.py running?)");
+  if (!v.status[0]) return report("AI", false, "unavailable: no laptop row in ai_results (is predict.py running?)");
   uint32_t now = unixNow();
   if (!now || !v.createdUnix) return report("AI", false, "unavailable: no clock to judge its age (NTP)");
   int32_t age = (int32_t)(now - v.createdUnix);
@@ -132,7 +138,30 @@ static bool checkAi(const AiVerdict& v) {
     return report("AI", false, d);
   }
   bool ok = strcmp(v.status, "normal") == 0;
-  snprintf(d, sizeof(d), "\"%s\", %ld s old", v.status, (long)age);
+  snprintf(d, sizeof(d), "\"%s\" from the laptop, %ld s old", v.status, (long)age);
+  return report("AI", ok, d);
+}
+
+// The on-board verdict (ai.cpp) for the feed node: no waiting, no network.
+static bool checkEdgeAi() {
+  char d[96];
+  EdgeAiResult v;
+  if (xQueuePeek(edgeAiBox, &v, 0) != pdTRUE) {
+    return report("AI", false, "unavailable: no on-board verdict yet (needs NTP time + 8 complete minutes)");
+  }
+  uint32_t ageS = (millis() - v.madeMs) / 1000;
+  if (ageS > (uint32_t)AI_MAX_AGE_S) {
+    snprintf(d, sizeof(d), "unavailable: newest on-board verdict is %lu s old (max %ld)",
+             (unsigned long)ageS, (long)AI_MAX_AGE_S);
+    return report("AI", false, d);
+  }
+  if (strcmp(v.status, "unavailable") == 0) {
+    snprintf(d, sizeof(d), "unavailable (on-board): %s", v.why);
+    return report("AI", false, d);
+  }
+  bool ok = strcmp(v.status, "normal") == 0;
+  snprintf(d, sizeof(d), "\"%s\" on-board, score %.3f (thr %.3f), %lu s old", v.status, v.score,
+           aiThreshold(), (unsigned long)ageS);
   return report("AI", ok, d);
 }
 
@@ -175,14 +204,27 @@ static bool runAllChecks() {
   else all &= report("water level", gs.water_ok == 1,
                      gs.water_ok == 1 ? "below the danger line" : "REACHED the danger line");
 
-  // 5: AI, last because it waits on the network.
-  AiVerdict v;
-  if (!fetchAiVerdict(v)) {
-    Serial.println("  stop pressed during the AI check: meal abandoned");
-    report("AI", false, "not checked: stop pressed");
-    return false;
+  // 4b: turbidity from the same gateway reading. Missing = insufficient data = fail.
+  if (!gsFresh || isnan(gs.turbidity_v)) {
+    all &= report("turbidity", false, "insufficient data (no reading)");
+  } else {
+    snprintf(d, sizeof(d), "%.3f V (%s %.1f V)", gs.turbidity_v,
+             gs.turbidity_v >= TURBIDITY_MIN_V ? "at or above" : "BELOW, very cloudy:", TURBIDITY_MIN_V);
+    all &= report("turbidity", gs.turbidity_v >= TURBIDITY_MIN_V, d);
   }
-  all &= checkAi(v);
+
+  // 5: AI, last because the laptop backup waits on the network.
+  if (aiUseEdge()) {
+    all &= checkEdgeAi();
+  } else {
+    AiVerdict v;
+    if (!fetchAiVerdict(v)) {
+      Serial.println("  stop pressed during the AI check: meal abandoned");
+      report("AI", false, "not checked: stop pressed");
+      return false;
+    }
+    all &= checkAi(v);
+  }
 
   Serial.printf("meal checks: %s\n", all ? "ALL PASSED" : "FAILED");
   return all;

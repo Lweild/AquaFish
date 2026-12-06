@@ -20,4 +20,10 @@ alter table public.ai_results enable row level security;
 create policy "dashboard and gateway can read ai_results"
   on public.ai_results for select to anon, authenticated using (true);
 
--- No insert policy on purpose: predict.py writes with the secret key, which bypasses RLS.
+-- predict.py (laptop, backup) writes with the secret key, which bypasses RLS.
+-- The gateway's on-board AI (E7, model "...-esp32") writes as the gateway's own user,
+-- the same one that inserts readings and alerts (applied 2026-12-05 as migration
+-- gateway_inserts_ai_results):
+create policy "gateway can insert ai_results"
+  on public.ai_results for insert to authenticated
+  with check ((select auth.uid()) = 'dbc0ee20-7268-4795-ab34-90e1ac7c9e47'::uuid);
