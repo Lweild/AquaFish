@@ -15,7 +15,7 @@ async function pull(){
  var q=base+'&measured_at=gte.'+encodeURIComponent(since)+'&limit=120',q1=base+'&limit=1';
  var ac=new AbortController(),to=setTimeout(function(){ac.abort()},8000);
  var opt={headers:{apikey:CFG.supabaseKey},signal:ac.signal,cache:'no-store'};
- var aiP=Promise.all([pullAi(opt),pullAlerts(opt)]); // in parallel; their errors never count as "Supabase offline"
+ var aiP=Promise.all([pullAi(opt),pullAlerts(opt),pullFeed(opt)]); // in parallel; their errors never count as "Supabase offline"
  try{
   var rs=await Promise.all([fetch(q,opt),fetch(q1,opt)]);
   rs.forEach(function(r){if(!r.ok)throw new Error('HTTP '+r.status)});
@@ -34,7 +34,16 @@ async function pullAlerts(opt){
  var u=CFG.supabaseUrl+'/rest/v1/alerts?select=id,created_at,node_id,kind,severity,title,detail,discord_req&order=created_at.desc&limit='+ALERT_ROWS;
  try{var r=await fetch(u,opt);if(!r.ok)throw new Error('HTTP '+r.status);AL.rows=await r.json();AL.ok=true;AL.err=''}
  catch(e){AL.ok=false;AL.err=e.name=='AbortError'?'หมดเวลา 8 วินาที':e.message}}
-// ---- AI results (ai/predict.py writes one row per node per completed minute) ----
+// ---- Feeding (real): the gateway reports every meal, stop, resume, restart and maintenance
+// change as an alerts row (control.cpp). Fetched apart from the 30 newest alerts, so water
+// level alerts can't push the meal history out. State + history are worked out in feeding.js.
+var FD={rows:[],ok:null,err:''},FEED_KINDS='meal_done,meal_skipped,meal_missed,meal_error,meal_interrupted,stop,resume,gateway_restart,maintenance';
+async function pullFeed(opt){
+ var u=CFG.supabaseUrl+'/rest/v1/alerts?select=created_at,kind,severity,title,detail&kind=in.('+FEED_KINDS+')&order=created_at.desc&limit=60';
+ try{var r=await fetch(u,opt);if(!r.ok)throw new Error('HTTP '+r.status);FD.rows=await r.json();FD.ok=true;FD.err=''}
+ catch(e){FD.ok=false;FD.err=e.name=='AbortError'?'หมดเวลา 8 วินาที':e.message}}
+// ---- AI results: one row per node per completed minute, from the gateway's on-board model
+// (model "...-esp32", E7) and/or the laptop backup (ai/predict.py). Newest row wins. ----
 // Same rule as the gateway's meal check: usable only if the newest row of the node is
 // 'normal' and at most 120 s old. If predict.py stops, the row just ages out.
 var A={row:null,ok:null,err:'',last:''},AI_MAX_AGE_S=120;
@@ -47,14 +56,14 @@ function aiAge(){return A.row?Math.max(0,Math.round((Date.now()+C.skew-Date.pars
 // k: ok = may feed, bad = anomaly, na = AI not ready (any reason). t: short Thai reason.
 function aiState(){var r=A.row,a=aiAge();
  if(!CFG||(A.ok===null&&!r))return{k:'na',t:'กำลังอ่านผล AI'};
- if(!r)return{k:'na',t:A.ok===false?'อ่านตาราง ai_results ไม่ได้ ('+A.err+')':'ยังไม่มีผล AI (predict.py ยังไม่ได้รัน)'};
- if(a>AI_MAX_AGE_S)return{k:'na',t:'ผล AI เก่ากว่า '+AI_MAX_AGE_S+' วินาที (predict.py หยุดทำงาน?)'};
+ if(!r)return{k:'na',t:A.ok===false?'อ่านตาราง ai_results ไม่ได้ ('+A.err+')':'ยังไม่มีผล AI (Gateway ยังเก็บข้อมูลไม่ครบ 8 นาที หรือ predict.py ยังไม่ได้รัน)'};
+ if(a>AI_MAX_AGE_S)return{k:'na',t:'ผล AI เก่ากว่า '+AI_MAX_AGE_S+' วินาที (Gateway หรือ predict.py หยุดส่งผล?)'};
  if(r.status=='anomaly')return{k:'bad',t:'พบความผิดปกติ'};
  if(r.status=='normal')return{k:'ok',t:'ปกติ'};
  return{k:'na',t:'AI ไม่พร้อม (ข้อมูลเซนเซอร์ไม่พอหรือเก่า)'}}
 // Alerts on changes only. An anomaly pauses feeding until the caretaker re-enables it.
 function aiEvents(){var s=aiState(),p=A.last;if(s.k==p||(s.k=='na'&&!A.row&&A.ok===null))return;A.last=s.k;
- if(s.k=='bad'){add('bad','AI พบความผิดปกติ — พักการจ่าย','Isolation Forest คะแนน '+fx(A.row.score,3)+' เกินเกณฑ์ '+fx(A.row.thr,3)+' · '+A.row.node_id);S.paused=true;S.reason='AI พบความผิดปกติ'}
+ if(s.k=='bad'){add('bad','AI พบความผิดปกติ','Isolation Forest คะแนน '+fx(A.row.score,3)+' เกินเกณฑ์ '+fx(A.row.thr,3)+' · '+A.row.node_id+' · ถ้าถึงมื้อตอนนี้ Gateway จะพักมื้อ')}
  else if(!p)return; // first result after page load: no alert unless it is an anomaly
  else if(s.k=='ok')add('ok','AI กลับสู่ภาวะปกติ',p=='bad'?'ผู้ดูแลยังต้องยืนยันเปิดการจ่ายอัตโนมัติ':'ได้ผล AI ล่าสุดแล้ว');
  else add('warn','AI ไม่พร้อม',s.t+' · มื้อถัดไปจะถูกพัก')}
