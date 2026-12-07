@@ -5,22 +5,41 @@
 // alert (raiseAlert -> public.alerts -> Discord).
 #include "gateway.h"
 #include "pins.h"
+#include <freertos/timers.h>
 
 // ---------------------------------------------------------------- Stop button (E2)
-// Interrupt on the falling edge (button pressed). The ISR does the bare minimum: set
-// CMD_STOP and return. The real work (stop servo, pause feeding, print) happens later in
-// controlTask, which is blocked on the event group and wakes up because of this bit.
-// xEventGroupSetBitsFromISR() is the ISR-safe version: it hands the bit-setting to the
-// FreeRTOS timer task, and `woken` says whether a higher-priority task is now ready, so
-// portYIELD_FROM_ISR switches to it immediately instead of at the next tick.
-// Bounce (one press = several edges) is harmless: setting CMD_STOP twice changes nothing.
+// Interrupt on the falling edge (button pressed). The ISR does the bare minimum: (re)start
+// a 30 ms one-shot FreeRTOS timer and return. When the timer fires (in the FreeRTOS timer
+// task, not in the ISR) it reads the pin: still LOW = a real press -> set CMD_STOP; HIGH
+// again = a glitch -> ignored. The real work (stop servo, pause feeding, alert) happens in
+// controlTask, which is blocked on the event group and wakes up because of CMD_STOP.
+// Why the 30 ms check: GPIO0 (BOOT) is wired to the USB chip's DTR line through the
+// auto-reset circuit. Opening a serial monitor (or plugging USB in) wiggles DTR/RTS and
+// pulls GPIO0 low for a moment, which looked exactly like a press. A finger holds the
+// button far longer than 30 ms; the DTR/RTS glitch is over in a few ms.
+// xTimerResetFromISR() is the ISR-safe version; `woken` says whether a higher-priority
+// task is now ready, so portYIELD_FROM_ISR switches to it immediately. Bounce (one press =
+// several edges) only restarts the timer, so one press still gives one check.
+constexpr uint32_t STOP_CONFIRM_MS = 30;
+static TimerHandle_t stopConfirmTimer = nullptr;
+
 static void IRAM_ATTR onStopButton() {
   BaseType_t woken = pdFALSE;
-  xEventGroupSetBitsFromISR(events, CMD_STOP, &woken);
+  xTimerResetFromISR(stopConfirmTimer, &woken);
   portYIELD_FROM_ISR(woken);
 }
 
+static void onStopConfirm(TimerHandle_t) {
+  if (digitalRead(PIN_STOP_BUTTON) == LOW) {
+    xEventGroupSetBits(events, CMD_STOP);
+  } else {
+    Serial.println("control: short glitch on the BOOT pin ignored (serial port opened?), not a stop");
+  }
+}
+
 void stopButtonSetup() {
+  stopConfirmTimer = xTimerCreate("stopConfirm", pdMS_TO_TICKS(STOP_CONFIRM_MS), pdFALSE,
+                                  nullptr, onStopConfirm);
   pinMode(PIN_STOP_BUTTON, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIN_STOP_BUTTON), onStopButton, FALLING);
 }
@@ -34,9 +53,9 @@ void stopButtonSetup() {
 // PLACEHOLDERS: one portion = go to SERVO_DUMP_DEG, hold, come back to SERVO_REST_DEG.
 // Measure the real values on the feeder with test_servo (see docs/WIRING.md checklist).
 constexpr int      SERVO_REST_DEG  = 180;  // hopper closed (rest position)
-constexpr int      SERVO_DUMP_DEG  = 90;   // hopper open, one portion falls
-constexpr uint32_t SERVO_HOLD_MS   = 1000;  // time held open (includes the ~0.25 s trip out)
-constexpr uint32_t SERVO_RETURN_MS = 600;  // a 90 deg trip back takes ~0.25 s; signal stays on until then
+constexpr int      SERVO_DUMP_DEG  = 60;   // hopper open, one portion falls (120 deg swing)
+constexpr uint32_t SERVO_HOLD_MS   = 1000;  // time held open (includes the ~0.35 s trip out)
+constexpr uint32_t SERVO_RETURN_MS = 600;  // a 120 deg trip back takes ~0.35 s; signal stays on until then
 
 constexpr uint32_t SERVO_HZ        = 50;                    // one pulse every 20 ms
 constexpr uint32_t SERVO_PERIOD_US = 1000000 / SERVO_HZ;
@@ -103,11 +122,12 @@ static void pauseFeeding(const char* why) {
 // Set when STOP cut a servo portion short, so the stop alert can say "inspect the feeder".
 static bool portionCut = false;
 
-// "Meal #12 skipped" + "scheduled 08:00 · <detail>" for the feed node's alert.
-static void mealAlert(const char* kind, const char* severity, uint32_t id, const char* what,
+// "Meal skipped" + "scheduled 08:00 meal · <detail>" for the feed node's alert.
+// The meal number stays in NVS and the serial log only; the caretaker doesn't need it.
+static void mealAlert(const char* kind, const char* severity, const char* what,
                       const char* source, const char* detail) {
   char title[72];
-  snprintf(title, sizeof(title), "Meal #%lu %s", (unsigned long)id, what);
+  snprintf(title, sizeof(title), "Meal %s", what);
   raiseAlert(FEED_NODE_ID, kind, severity, title, "%s meal · %s", source, detail);
 }
 
@@ -118,25 +138,25 @@ static void runMeal(const char* source) {
   Serial.printf("control: %s meal\n", source);
   EventBits_t state = xEventGroupGetBits(events);
   if (state & ST_MAINTENANCE) {
-    uint32_t id = mealRecordSkipped("maintenance mode");
-    mealAlert("meal_skipped", "warn", id, "skipped", source, "maintenance mode (firmware update): feeding is halted");
+    mealRecordSkipped("maintenance mode");
+    mealAlert("meal_skipped", "warn", "skipped", source, "maintenance mode (firmware update): feeding is halted");
     return;
   }
   if (state & ST_FEED_PAUSED) {
-    uint32_t id = mealRecordSkipped("feeding is paused");
+    mealRecordSkipped("feeding is paused");
     char why[64], d[120];
     loadPaused(why, sizeof(why));
     snprintf(d, sizeof(d), "feeding is paused (%s): a caretaker must check and re-enable it", why);
-    mealAlert("meal_skipped", "warn", id, "skipped", source, d);
+    mealAlert("meal_skipped", "warn", "skipped", source, d);
     return;
   }
 
   char failed[200];
   if (!mealChecksPass(failed, sizeof(failed))) {
     if (xEventGroupGetBits(events) & CMD_STOP) return;  // the loop's stop handling pauses + alerts
-    uint32_t id = mealRecordSkipped("a meal check failed");
+    mealRecordSkipped("a meal check failed");
     pauseFeeding("meal skipped: a check failed");
-    mealAlert("meal_skipped", "critical", id, "skipped, auto-feeding paused", source, failed);
+    mealAlert("meal_skipped", "critical", "skipped, auto-feeding paused", source, failed);
     return;
   }
   // The AI check can take seconds: re-check what may have changed meanwhile.
@@ -157,9 +177,9 @@ static void runMeal(const char* source) {
   bool finished = feedOnePortion();
   mealRecordEnd(id, finished);
   if (finished) {
-    // A record proves only that the servo was commanded (no load cell).
-    mealAlert("meal_done", "info", id, "served", source,
-              "servo moved one portion (commanded only: not weighed, not proof that the fish ate)");
+    // Title only: a record proves just that the servo was commanded (no load cell), and the
+    // dashboard says so. An empty detail sends a Discord embed with no description.
+    raiseAlert(FEED_NODE_ID, "meal_done", "info", "Meal served", "%s", "");
   } else {
     portionCut = true;  // the loop's stop handling pauses and sends one alert for both
   }
@@ -188,11 +208,11 @@ static void checkSchedule() {
   if (due == SlotDue::DUE) {
     runMeal(source);
   } else {
-    uint32_t id = mealRecordSkipped("missed its time");
+    mealRecordSkipped("missed its time");
     char d[120];
     snprintf(d, sizeof(d), "the gateway was off or had no clock at %s (%lu min late); it is not made up later",
              label, (unsigned long)((now - slot) / 60));
-    mealAlert("meal_missed", "warn", id, "missed", source, d);
+    mealAlert("meal_missed", "warn", "missed", source, d);
   }
 }
 
@@ -239,9 +259,7 @@ void controlTask(void*) {
     xEventGroupSetBits(events, ST_FEED_PAUSED);
     Serial.printf("control: feeding still paused from before the reboot (%s): \"resume\" to re-enable\n", why);
     if (cut) {
-      char title[72];
-      snprintf(title, sizeof(title), "Meal #%lu cut off by a power loss", (unsigned long)cut);
-      raiseAlert(FEED_NODE_ID, "meal_interrupted", "critical", title,
+      raiseAlert(FEED_NODE_ID, "meal_interrupted", "critical", "Meal cut off by a power loss",
                  "the gateway restarted while the servo was moving. Auto-feeding paused; inspect the feeder");
     } else {
       raiseAlert(0, "gateway_restart", "info", "Gateway restarted, feeding still paused",

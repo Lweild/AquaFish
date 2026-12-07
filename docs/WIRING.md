@@ -63,8 +63,8 @@ sees 2/3 of the sensor voltage. The code multiplies it back (`DIVIDER_RATIO = 1.
 These constants are guesses so the code runs. Measure each one, change it in the file
 named, then tick it here.
 
-- [ ] **Servo portion angles**: `SERVO_REST_DEG` (hopper closed, now 0) and `SERVO_DUMP_DEG`
-      (hopper open, now 90) in `src/gateway/control.cpp`. Find them with `test_servo`:
+- [x] **Servo portion angles**: `SERVO_REST_DEG` (hopper closed, 180) and `SERVO_DUMP_DEG`
+      (hopper open, 60, set 7 Dec) in `src/gateway/control.cpp`. Find them with `test_servo`:
       type angles in the serial monitor until closed / open look right.
 - [ ] **Servo times**: `SERVO_HOLD_MS` (held open, now 800) and `SERVO_RETURN_MS` (time to get
       back before the signal is cut, now 600) in `src/gateway/control.cpp`. Tune with the
