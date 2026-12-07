@@ -27,3 +27,6 @@ resources/
 # AI: rebuilt by train.py / fetch_supabase.py (normal.csv is kept for retraining)
 ai/model.joblib
 ai/data/raw.csv
+
+
+SELF_ASSESSMENT.md

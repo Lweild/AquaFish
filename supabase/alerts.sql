@@ -55,14 +55,15 @@ begin
     body    := jsonb_build_object(
       'username', 'AquaFish',
       'allowed_mentions', jsonb_build_object('parse', '[]'::jsonb),
-      'embeds', jsonb_build_array(jsonb_build_object(
+      -- jsonb_strip_nulls drops an empty description ("Meal served" has none).
+      'embeds', jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
         'title',       left(new.title, 256),
-        'description', left(coalesce(new.detail, ''), 4000),
+        'description', nullif(left(coalesce(new.detail, ''), 4000), ''),
         'color',       color,
         'timestamp',   to_char(new.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
         'footer',      jsonb_build_object('text',
                          coalesce(new.node_id, 'gateway') || ' · ' || new.kind || ' · ' || new.severity)
-      ))
+      )))
     )
   ) into req;
 

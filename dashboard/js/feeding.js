@@ -25,10 +25,10 @@ function feedState(){var rows=FD.rows,m=null,p=null;
   p=r}
  return{maint:!!m&&/ON/.test(m.title),pause:!p?null:(p.kind=='resume'||p.kind=='meal_done')?false:true,ev:p}}
 var MEAL_ST={meal_done:['ok','จ่ายแล้ว'],meal_skipped:['bad','พักมื้อ'],meal_missed:['warn','พลาดเวลา'],meal_interrupted:['bad','ถูกตัดกลางคัน'],meal_error:['bad','ขัดข้อง']};
-// One row per meal: "Meal #12 skipped" + detail "scheduled 08:00 meal · <why>".
+// One row per meal: "Meal skipped" + detail "scheduled 08:00 meal · <why>" ("Meal served" has no detail).
 function mealRows(){return FD.rows.filter(function(r){return MEAL_ST[r.kind]}).map(function(r){
- var id=/#(\d+)/.exec(r.title),d=r.detail||'',k=d.indexOf(' meal · ');
- return{id:id?'#'+id[1]:'—',at:r.created_at,src:k>0?d.slice(0,k):'—',why:k>0?d.slice(k+8):d,st:MEAL_ST[r.kind]}})}
+ var d=r.detail||'',k=d.indexOf(' meal · ');
+ return{at:r.created_at,src:k>0?d.slice(0,k):'—',why:k>0?d.slice(k+8):d,st:MEAL_ST[r.kind]}})}
 // Runs every second: ages the newest reading and the AI result (an old AI row turns "not ready").
 function tick(){var v=S.v;
  if(L.on&&L.t!==null)v.t=L.t;

@@ -23,8 +23,8 @@ function dash(){var v=S.v,p=P[S.fish],c=checks(),ok=allOk();
  h+='<div class="card" style="margin-top:12px"><h3>ประวัติมื้ออาหาร '+tag(['tr','alerts'])+'</h3>'+
  (FD.ok===false?'<div class="note" style="color:var(--bad)">อ่านตาราง alerts ไม่ได้: '+esc(FD.err)+'</div>':FD.ok===null?'<div class="note">กำลังอ่าน…</div>':
   !ms.length?'<div class="note">ยังไม่มีมื้อจาก Gateway (รอเวลาตามตาราง หรือสั่ง meal ที่ console)</div>':
-  '<div class="scroll"><table><tr><th>มื้อ</th><th>เวลา</th><th>ที่มา</th><th>สถานะ</th><th>รายละเอียด</th></tr>'+
-  ms.slice(0,10).map(function(m){return'<tr><td>'+esc(m.id)+'</td><td>'+whenTxt(m.at)+'</td><td>'+esc(m.src)+'</td><td>'+tag(m.st)+'</td><td class="lbl">'+esc(m.why)+'</td></tr>'}).join('')+'</table></div>')+
+  '<div class="scroll"><table><tr><th>เวลา</th><th>ที่มา</th><th>สถานะ</th><th>รายละเอียด</th></tr>'+
+  ms.slice(0,10).map(function(m){return'<tr><td>'+whenTxt(m.at)+'</td><td>'+esc(m.src)+'</td><td>'+tag(m.st)+'</td><td class="lbl">'+esc(m.why)+'</td></tr>'}).join('')+'</table></div>')+
  '<div class="note">"จ่ายแล้ว" = Gateway สั่ง servo หมุน 1 ส่วนแล้วเท่านั้น ไม่มีการชั่งน้ำหนัก จึงไม่ยืนยันว่าอาหารออกหรือปลากินแล้ว</div></div>';
  return h}
 // Real feeding state from the gateway's alerts + this page's preview of the meal checks.
