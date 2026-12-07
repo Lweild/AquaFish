@@ -3,7 +3,7 @@
 //
 //   ingest --aiAddReading()--> per-node minutes --(a minute ends)--> score --> verdict
 //     verdict for FEED_NODE_ID --> edgeAiBox (mailbox) --> meal check (meal.cpp)
-//     every verdict            --> aiQueue --> network --> public.ai_results (model "v3-esp32")
+//     every verdict            --> aiQueue --> network --> public.ai_results (model "v4-esp32")
 //
 // Verdict rule = ai/predict.py decide(): "unavailable" if the self-test failed, the minute had
 // a sensor with no value, the 10-minute window had fewer than AI_MIN_MINUTES complete minutes,
@@ -13,8 +13,11 @@
 // The laptop (ai/predict.py) is the backup: console "ai laptop" makes the meal check use its
 // ai_results rows instead, "ai edge" switches back. Saved in NVS.
 //
-// Only ingest calls aiAddReading(), so the per-node state needs no lock. The console reads
-// the newest verdicts through a short critical section.
+// Warm start: after a reboot the network task fetches the last 11 minutes of readings from
+// Supabase once and replays them (aiRestore), so verdicts continue at the next minute
+// instead of after ~9 minutes of "unavailable". Live readings wait in `pending` meanwhile.
+// The per-node state is shared by ingest (live readings) and network (warm start): aiLock.
+// The console reads the newest verdicts through a short critical section.
 #include "gateway.h"
 #include <Preferences.h>
 #include <atomic>
@@ -22,7 +25,13 @@
 
 constexpr float AI_FRESH_S = 60;  // as ai/predict.py FRESH_S and the dashboard
 
-static aicore::NodeAi    nodeAi[MAX_NODES];       // ingest only
+static aicore::NodeAi    nodeAi[MAX_NODES];       // under aiLock
+static SemaphoreHandle_t aiLock = nullptr;        // ingest (live) vs network (warm start)
+constexpr int            PENDING_MAX = 128;       // readings waiting for the warm start
+static AiRow             pending[PENDING_MAX];    // under aiLock
+static int               nPending = 0;
+static bool              restoreDone = false;     // under aiLock
+static char              restoreNote[112] = "waiting for the last 11 minutes from the cloud";
 static EdgeAiResult      latest[MAX_NODES];       // newest verdict per node, for the console
 static bool              haveLatest[MAX_NODES] = {};
 static portMUX_TYPE      latestLock = portMUX_INITIALIZER_UNLOCKED;
@@ -53,6 +62,7 @@ void aiSetSource(bool edge) {
 // Scores the rows ai/export_model.py stored with scikit-learn's own answers. A mismatch
 // (damaged flash, wrong export) makes every on-board verdict "unavailable": fail safe.
 void aiSetup() {
+  aiLock = xSemaphoreCreateMutex();
   Preferences p;
   p.begin("ai", true);
   useEdge = p.getBool("edge", true);
@@ -95,26 +105,24 @@ static void judge(EdgeAiResult& v, const aicore::Closed& c) {
   }
 }
 
-void aiAddReading(const Reading& r) {
-  const uint8_t id = r.packet.node_id;
-  // Minutes are UTC minutes, like the cloud rows the model was trained on, so no NTP time =
-  // no AI yet. Once synced, the clock keeps running through WiFi or internet outages.
-  if (id >= MAX_NODES || !r.measuredUnix) return;
-  const float raw[aicore::SENSORS] = {r.packet.temp_c, r.packet.ph, r.packet.tds_ppm, r.turbidity_v};
+// Feeds one reading into its node's minutes; when a minute ends, judges it and sends the
+// verdict on. Caller holds aiLock.
+static void addOne(const AiRow& row) {
+  const uint8_t id = row.node_id;
   aicore::Closed c;
   uint32_t t0 = micros();
-  if (!aicore::add(nodeAi[id], r.measuredUnix, raw, &c)) return;  // same minute: nothing to judge
+  if (!aicore::add(nodeAi[id], row.unix, row.raw, &c)) return;  // same minute: nothing to judge
 
   EdgeAiResult v{};
   v.node_id    = id;
   v.minuteUnix = c.key * 60;
   v.score      = c.score;
   v.used       = c.used;
-  v.dataAgeS   = c.newestComplete ? (float)(r.measuredUnix - c.newestComplete) : 1e9f;
+  v.dataAgeS   = c.newestComplete ? (float)(row.unix - c.newestComplete) : 1e9f;
   judge(v, c);
   v.scoreUs    = micros() - t0;
   v.madeMs     = millis();
-  v.madeUnix   = r.measuredUnix;
+  v.madeUnix   = row.unix;
 
   if (id == FEED_NODE_ID) xQueueOverwrite(edgeAiBox, &v);
   xQueueSend(aiQueue, &v, 0);  // full (cloud down) = this one just isn't uploaded
@@ -131,11 +139,80 @@ void aiAddReading(const Reading& r) {
                 v.why[0] ? " | " : "", v.why);
 }
 
+// ---- Warm start (see gateway.h AiRow). Caller holds aiLock.
+// rows = the cloud's last 11 minutes, oldest first (n < 0: the fetch failed for good).
+// They rebuild each node's minutes silently: those minutes were already judged before the
+// reboot. Then the readings that waited here are replayed, minus the ones the cloud already
+// had (a node's readings reach the cloud in order, so "newer than its last cloud row" = new).
+static void finishRestore(const AiRow* rows, int n, const char* why) {
+  uint32_t last[MAX_NODES] = {};
+  for (int i = 0; i < n; i++) {
+    const AiRow& row = rows[i];
+    if (row.node_id >= MAX_NODES || row.unix <= last[row.node_id]) continue;
+    aicore::Closed ignored;
+    aicore::add(nodeAi[row.node_id], row.unix, row.raw, &ignored);
+    last[row.node_id] = row.unix;
+  }
+  restoreDone = true;
+  if (n > 0) {
+    int len = snprintf(restoreNote, sizeof(restoreNote), "warm start from %d cloud rows:", n);
+    for (uint8_t id = 0; id < MAX_NODES; id++) {
+      if (!last[id] || len >= (int)sizeof(restoreNote)) continue;
+      len += snprintf(restoreNote + len, sizeof(restoreNote) - len, " node%u %u min + current", id,
+                      nodeAi[id].nHist);
+    }
+  } else {
+    snprintf(restoreNote, sizeof(restoreNote), "cold start (%s): history builds up from now", why);
+  }
+  Serial.printf("ai: %s\n", restoreNote);
+  int replayed = 0;
+  for (int i = 0; i < nPending; i++) {
+    if (pending[i].unix > last[pending[i].node_id]) { addOne(pending[i]); replayed++; }
+  }
+  if (nPending) Serial.printf("ai: %d readings that arrived meanwhile replayed, %d were already in the cloud\n",
+                              replayed, nPending - replayed);
+  nPending = 0;
+}
+
+bool aiRestoreWanted() {
+  return !restoreDone && millis() < AI_RESTORE_WAIT_MS;
+}
+
+uint32_t aiRestoreSince(uint32_t nowUnix) {
+  return (nowUnix / 60 - aicore::WINDOW) * 60;  // the next verdict's window + the current minute
+}
+
+void aiRestore(const AiRow* rows, int n) {
+  xSemaphoreTake(aiLock, portMAX_DELAY);
+  if (!restoreDone) finishRestore(rows, n, n < 0 ? "cloud fetch failed" : "no rows in the cloud");
+  xSemaphoreGive(aiLock);
+}
+
+void aiAddReading(const Reading& r) {
+  const uint8_t id = r.packet.node_id;
+  // Minutes are UTC minutes, like the cloud rows the model was trained on, so no NTP time =
+  // no AI yet. Once synced, the clock keeps running through WiFi or internet outages.
+  if (id >= MAX_NODES || !r.measuredUnix) return;
+  const AiRow row{id, r.measuredUnix, {r.packet.temp_c, r.packet.ph, r.packet.tds_ppm, r.turbidity_v}};
+  xSemaphoreTake(aiLock, portMAX_DELAY);
+  if (!restoreDone) {
+    if (millis() < AI_RESTORE_WAIT_MS && nPending < PENDING_MAX) {
+      pending[nPending++] = row;  // waits for the cloud rows, so the minutes stay in order
+      xSemaphoreGive(aiLock);
+      return;
+    }
+    finishRestore(nullptr, 0, nPending < PENDING_MAX ? "no cloud within 120 s" : "too many waiting readings");
+  }
+  addOne(row);
+  xSemaphoreGive(aiLock);
+}
+
 void aiPrintStatus() {
   Serial.printf("ai: meal check uses the %s model | on-board %s, %d trees, thr %.3f, self-test %s "
                 "(max diff %.1e, %lu us per score)\n",
                 useEdge ? "ON-BOARD" : "LAPTOP", aiModelName(), AI_TREES, AI_THR,
                 selfTestOk ? "passed" : "FAILED", selfTestDiff, (unsigned long)selfTestUs);
+  Serial.printf("  history: %s\n", restoreNote);
   bool any = false;
   for (uint8_t id = 0; id < MAX_NODES; id++) {
     EdgeAiResult v;

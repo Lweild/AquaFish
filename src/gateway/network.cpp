@@ -11,6 +11,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <new>
 #include "certs.h"    // root CA for *.supabase.co (public, committed)
 #include "secrets.h"  // WiFi + Supabase credentials (git-ignored, never printed)
 
@@ -104,8 +105,11 @@ static void keepWifiUp() {
 // POSTs a JSON body (or GETs, when body is null) to SUPABASE_URL + path. Returns the HTTP
 // status, or a negative HTTPClient error (connection / TLS / timeout). The response body
 // goes to *response.
+// With a sink, a 200 response body is streamed into it instead (chunked encoding undone),
+// so a long answer never has to fit in one String.
 static int supabaseRequest(const char* path, const String* body, bool withUserToken,
-                           const char* prefer, String* response) {
+                           const char* prefer, String* response, Stream* sink = nullptr,
+                           const char* accept = nullptr) {
   http.setReuse(true);  // keep-alive: later requests reuse the open TLS connection
   http.setConnectTimeout(HTTP_TIMEOUT_MS);
   http.setTimeout(HTTP_TIMEOUT_MS);
@@ -118,9 +122,15 @@ static int supabaseRequest(const char* path, const String* body, bool withUserTo
     http.addHeader("Authorization", "Bearer " + session.accessToken);
   }
   if (prefer) http.addHeader("Prefer", prefer);
+  if (accept) http.addHeader("Accept", accept);
 
   int code = body ? http.POST(*body) : http.GET();
-  if (response) *response = (code > 0) ? http.getString() : String();
+  if (sink && code == 200) {
+    int n = http.writeToStream(sink);
+    if (n < 0) code = n;
+  } else if (response) {
+    *response = (code > 0) ? http.getString() : String();
+  }
   http.end();
   // A kept-alive socket can be dead (WiFi drop, server idle timeout): close it after any
   // connection-level error so the next request starts a fresh handshake.
@@ -468,9 +478,91 @@ static void fetchAiVerdict() {
   Serial.printf("ai: fetch %s\n", v.fetched ? (v.status[0] ? v.status : "(no row)") : v.error);
 }
 
+// ---------------------------------------------------------------- On-board AI warm start
+// Once after boot: the last 11 minutes of readings (all nodes) as CSV, newest first, parsed
+// line by line as they stream in. ai.cpp replays them so verdicts continue at the next
+// minute instead of after ~9 minutes of "unavailable" (see gateway.h AiRow).
+// A line: node1,"2026-12-07 11:03:05+00",28.56,6.88,104,2.443   (empty field = NULL)
+class CsvRows : public Stream {
+ public:
+  CsvRows(AiRow* rows, int cap) : rows_(rows), cap_(cap) {}
+  int n = 0;
+  size_t write(uint8_t c) override {
+    if (c == '\n') { endLine(); return 1; }
+    if (c != '\r' && c != '"' && len_ < sizeof(line_) - 1) line_[len_++] = (char)c;
+    return 1;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+  void finish() { if (len_) endLine(); }
+
+ private:
+  void endLine() {
+    line_[len_] = 0;
+    len_ = 0;
+    if (header_) { header_ = false; return; }  // node_id,measured_at,...
+    if (n >= cap_ || strncmp(line_, "node", 4) != 0) return;
+    char* field[6];
+    int nf = 0;
+    for (char* p = line_; nf < 6; ) {
+      field[nf++] = p;
+      p = strchr(p, ',');
+      if (!p) break;
+      *p++ = 0;
+    }
+    if (nf != 6) return;
+    if (strlen(field[1]) > 10) field[1][10] = 'T';  // "2026-12-07 11:03:05+00" -> ISO
+    AiRow& r = rows_[n];
+    r.node_id = (uint8_t)atoi(field[0] + 4);
+    r.unix    = parseTimestamp(field[1]);
+    for (int s = 0; s < 4; s++) r.raw[s] = field[2 + s][0] ? strtof(field[2 + s], nullptr) : NAN;
+    if (r.unix) n++;
+  }
+  AiRow* rows_;
+  int    cap_;
+  char   line_[96];
+  size_t len_ = 0;
+  bool   header_ = true;
+};
+
+static uint32_t nextRestoreTryMs = 0;
+
+static void restoreAiHistory() {
+  if (!aiRestoreWanted() || (int32_t)(millis() - nextRestoreTryMs) < 0) return;
+  uint32_t now = unixNow();
+  if (!now || WiFi.status() != WL_CONNECTED || cloudBackingOff() || !ensureSession()) return;
+  nextRestoreTryMs = millis() + 10000;
+  AiRow* rows = new (std::nothrow) AiRow[AI_RESTORE_MAX_ROWS];  // ~10 KB, only for this call
+  if (!rows) {
+    Serial.println("ai: warm start: not enough memory");
+    aiRestore(nullptr, -1);
+    return;
+  }
+  time_t since = aiRestoreSince(now);
+  struct tm utc;
+  gmtime_r(&since, &utc);
+  char iso[24], path[200];
+  strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  snprintf(path, sizeof(path), "/rest/v1/readings?select=node_id,measured_at,temp_c,ph,tds_ppm,"
+           "turbidity_v&measured_at=gte.%s&order=measured_at.desc&limit=%d", iso, AI_RESTORE_MAX_ROWS);
+  CsvRows csv(rows, AI_RESTORE_MAX_ROWS);
+  String err;
+  int code = supabaseRequest(path, nullptr, true, nullptr, &err, &csv, "text/csv");
+  if (code == 200) {
+    csv.finish();
+    for (int i = 0, j = csv.n - 1; i < j; i++, j--) { AiRow t = rows[i]; rows[i] = rows[j]; rows[j] = t; }
+    aiRestore(rows, csv.n);  // oldest first
+  } else {
+    Serial.printf("ai: warm start fetch failed (%s), retry in 10 s\n", describeError(code, err).c_str());
+  }
+  delete[] rows;
+}
+
 // ---------------------------------------------------------------- On-board AI verdicts
 // One row per node per minute into ai_results, so the dashboard shows the on-board model
-// (model "v3-esp32") and it can be compared with the laptop's rows. A verdict is only
+// (model "v4-esp32") and it can be compared with the laptop's rows. A verdict is only
 // useful for ~2 minutes, so a failed send is dropped, never buffered or retried.
 static void sendOneAiResult() {
   EdgeAiResult v;
@@ -502,6 +594,7 @@ void networkTask(void*) {
       xEventGroupClearBits(events, REQ_AI_FETCH);
       fetchAiVerdict();
     }
+    restoreAiHistory();  // once after boot (on-board AI warm start)
     sendOneAlert();  // rare and important: one per pass, ahead of the readings
     sendOneAiResult();  // about one per node per minute
     // Live rows first. While the outbox has rows to send, only peek at the queue

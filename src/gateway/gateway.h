@@ -36,7 +36,7 @@ constexpr UBaseType_t PRIO_NETWORK = 1;  // may block for seconds; shares slices
 constexpr uint32_t STACK_CONTROL = 6144;  // meal checks: NVS + float printf + alert text
 constexpr uint32_t STACK_INGEST  = 6144;  // + on-board AI: feature math and its float printf
 constexpr uint32_t STACK_SENSING = 4096;  // raiseAlert() builds a ~300 B Alert on the stack
-constexpr uint32_t STACK_NETWORK = 8192;  // TLS handshake + JSON + Strings
+constexpr uint32_t STACK_NETWORK = 9216;  // TLS handshake + JSON + Strings + AI warm-start replay
 
 void controlTask(void*);  // control.cpp: feeding decisions, servo, stop / maintenance
 void ingestTask(void*);   // ingest.cpp:  node packets -> duplicate filter -> upload queue + on-board AI
@@ -110,10 +110,26 @@ struct EdgeAiResult {
 
 void aiSetup();                         // before the tasks: NVS source + boot self-test
 void aiAddReading(const Reading& r);    // ingest only, for every accepted reading
-bool aiUseEdge();                       // true = the meal check uses the on-board verdict
+
+// Warm start: after a reboot the 10-minute history would be empty (~9 min of "unavailable").
+// The rows are still in the cloud, so the network task fetches the last 11 minutes of
+// readings once and replays them through the same per-minute code. Readings that arrive
+// meanwhile wait in ai.cpp and are replayed after them (no gaps, no doubles). No cloud
+// within AI_RESTORE_WAIT_MS = start from empty, as before.
+struct AiRow {
+  uint8_t  node_id;
+  uint32_t unix;          // measured_at, UTC seconds
+  float    raw[4];        // temp, pH, TDS, turbidity as the cloud stores them (NAN = NULL)
+};
+constexpr int      AI_RESTORE_MAX_ROWS = 400;     // 11 min x 12 rows x 3 nodes fits
+constexpr uint32_t AI_RESTORE_WAIT_MS  = 120000;
+bool     aiRestoreWanted();                       // network: still waiting for the rows?
+uint32_t aiRestoreSince(uint32_t nowUnix);        // network: fetch rows measured from here on
+void     aiRestore(const AiRow* rows, int n);     // network: rows oldest first; n < 0 = failed for good
+bool aiUseEdge();                    // true = the meal check uses the on-board verdict
 void aiSetSource(bool edge);            // console "ai edge" / "ai laptop" (saved in NVS)
 void aiPrintStatus();                   // console "ai"
-const char* aiModelName();              // "v3-esp32": ai_results.model for on-board rows
+const char* aiModelName();              // "v4-esp32": ai_results.model for on-board rows
 float aiThreshold();
 
 // Newest row of public.ai_results from the laptop (ai/predict.py) for FEED_NODE_ID,
